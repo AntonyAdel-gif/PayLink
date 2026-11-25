@@ -80,3 +80,23 @@ docker compose down -v
 ```
 
 `down -v` also deletes the database volume (fresh start).
+
+## CI pipeline (GitHub Actions)
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push, on pull requests to `main`, and on tags (e.g. `phase-1`):
+
+| Job | Steps |
+| --- | --- |
+| Build, lint, test | Compile, Checkstyle lint, JUnit tests with JaCoCo coverage (summary shown on the run page), upload test/coverage reports and the jar |
+| Docker image and compose smoke test | Build the image, `docker compose up`, wait for the app to be healthy, call `/actuator/health`, `/api/v1/status` and `/v3/api-docs`, then tear down |
+
+Run the same checks locally:
+
+```powershell
+.\mvnw.cmd checkstyle:check
+```
+```powershell
+.\mvnw.cmd clean verify
+```
+
+The coverage report is written to `target/site/jacoco/index.html`. Lint rules live in `config/checkstyle/checkstyle.xml`.
