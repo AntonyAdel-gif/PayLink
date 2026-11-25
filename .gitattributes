@@ -1,0 +1,7 @@
+# Keep Unix line endings for shell scripts so ./mvnw works inside Linux Docker images
+# even when the repo is cloned on Windows.
+* text=auto
+mvnw text eol=lf
+*.sh text eol=lf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
