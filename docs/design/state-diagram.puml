@@ -1,0 +1,74 @@
+@startuml PayLink_Payment_State_Diagram
+title PayLink - Payment State Diagram
+skinparam shadowing false
+skinparam state {
+  BackgroundColor<<final>> #E8E8E8
+  BorderColor<<final>> #555555
+}
+hide empty description
+
+state Initiated
+state FundsHeld
+state SentToBiller
+state Unknown
+state Failed
+state Completed <<final>>
+state Rejected <<final>>
+state Refunded <<final>>
+
+[*] --> Initiated : payment created
+
+Initiated --> FundsHeld : fraud checks pass and\nwallet has enough funds\n/ hold funds
+Initiated --> Rejected : fraud check fails or\nfunds are insufficient
+
+FundsHeld --> SentToBiller : request sent to biller
+
+SentToBiller --> Completed : biller confirms\n/ capture hold, credit fee,\ncredit agent commission
+SentToBiller --> Failed : biller refuses
+SentToBiller --> Unknown : no answer within\n10-second timeout
+
+Unknown --> Completed : biller later confirms\n(callback, re-query\nor settlement file)
+Unknown --> Failed : biller later refuses\n(re-query or callback)
+
+Failed --> Refunded : hold released\nto the wallet
+
+Completed --> [*]
+Rejected --> [*]
+Refunded --> [*]
+
+note right of Unknown
+  Money stays held.
+  Re-queried up to 3 times
+  (after 1, 5 and 15 minutes),
+  then waits for reconciliation.
+  NEVER refunded directly:
+  only Failed can become Refunded.
+  Reconciliation can only move it to Completed;
+  it never fails or refunds it.
+end note
+
+note left of Initiated
+  Rejection reasons:
+  - amount below 5 or above 10,000 EGP
+  - daily limit exceeded
+  - more than 5 payments in 60 s
+  - account blocked
+  - insufficient funds
+end note
+
+note bottom of Completed
+  Final. A later request to change it
+  (for example to Failed) is refused.
+  A duplicate TopUpNet "success" callback
+  is ignored and logged, with no state change.
+  A customer refund (US-28) is a compensating
+  ledger entry; the status stays Completed.
+end note
+
+legend right
+  8 states, 9 transitions
+  Final states: Completed, Rejected, Refunded
+  Any transition not drawn here is refused.
+endlegend
+
+@enduml

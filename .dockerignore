@@ -1,0 +1,42 @@
+# Keep the Docker build context small and free of secrets.
+# The image only needs: mvnw, .mvn/, pom.xml, src/
+
+# Build output (the image builds its own jar)
+target/
+
+# Git and CI metadata
+.git/
+.github/
+.gitignore
+.gitattributes
+
+# Secrets and local-only config
+.env
+.env.*
+config/
+
+# Docker files themselves
+Dockerfile
+docker-compose*.yml
+compose*.yml
+.dockerignore
+
+# Not needed to build the app
+docs/
+db/
+scripts/
+tests/
+*.md
+*.pdf
+
+# IDE / OS files
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store

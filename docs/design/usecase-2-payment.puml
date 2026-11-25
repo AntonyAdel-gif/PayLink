@@ -1,0 +1,100 @@
+@startuml PayLink_UseCase_Payment
+title PayLink - Use Cases 2/3: Paying a Bill
+left to right direction
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+actor "Customer" as Customer
+actor "Agent" as Agent
+actor "Biller\n(ElectroCo, AquaCo,\nTopUpNet, NetCo)" as Biller <<external system>>
+actor "SMS / Push\nProvider" as Notifier <<external system>>
+
+rectangle "PayLink System" {
+
+  package "Payment Processing" {
+    usecase "Pay a bill" as UC_Pay
+    usecase "Pay a bill for a customer\n(from the agent's wallet)" as UC_AgentPay
+    usecase "Run bill inquiry" as UC_Inquiry
+    usecase "Hold funds" as UC_Hold
+    usecase "Release hold and refund\nfailed payment" as UC_ReleaseHold
+  }
+
+  package "Fraud Checks" {
+    usecase "Run fraud checks" as UC_Fraud
+    usecase "Check single and\ndaily limits" as UC_Limits
+    usecase "Check velocity\n(5 payments / 60 s)" as UC_Velocity
+    usecase "Check blocked account" as UC_BlockedCheck
+  }
+
+  package "Biller Integration" {
+    usecase "Send payment to biller" as UC_CallBiller
+    usecase "Re-query Unknown payment\n(after 1, 5, 15 min)" as UC_Requery
+    usecase "Receive TopUpNet callback" as UC_Callback
+  }
+
+  package "Fees and Commissions" {
+    usecase "Credit agent commission" as UC_Commission
+  }
+
+  package "Notifications" {
+    usecase "Send SMS / push message" as UC_Notify
+    usecase "Retry failed notification\n(3 times)" as UC_NotifyRetry
+  }
+
+  package "Reporting and Audit" {
+    usecase "Record audit entry" as UC_Audit
+  }
+}
+
+Customer --> UC_Pay
+Agent --> UC_AgentPay
+
+UC_CallBiller --> Biller
+UC_Callback <-- Biller
+UC_Notify --> Notifier
+
+UC_AgentPay --|> UC_Pay
+
+UC_Pay ..> UC_Inquiry : <<include>>
+UC_Pay ..> UC_Fraud : <<include>>
+UC_Pay ..> UC_Hold : <<include>>
+UC_Pay ..> UC_CallBiller : <<include>>
+UC_Hold ..> UC_Audit : <<include>>
+UC_Pay ..> UC_Audit : <<include>>
+UC_ReleaseHold ..> UC_Audit : <<include>>
+UC_Commission ..> UC_Audit : <<include>>
+
+UC_Fraud ..> UC_Limits : <<include>>
+UC_Fraud ..> UC_Velocity : <<include>>
+UC_Fraud ..> UC_BlockedCheck : <<include>>
+
+UC_Requery ..> UC_Pay : <<extend>>\n[biller timeout]
+UC_Callback ..> UC_Pay : <<extend>>\n[async biller]
+UC_ReleaseHold ..> UC_Pay : <<extend>>\n[biller refuses]
+UC_Commission ..> UC_Pay : <<extend>>\n[agent payment completes]
+UC_Notify ..> UC_Pay : <<extend>>\n[completed or failed]
+UC_NotifyRetry ..> UC_Notify : <<extend>>\n[send fails]
+
+note right of UC_Pay
+  Payment life cycle:
+  Initiated, FundsHeld, SentToBiller,
+  Completed, Failed, Unknown,
+  Rejected, Refunded
+end note
+
+note bottom of UC_Notify
+  A notification failure never
+  stops the payment (US-25).
+end note
+
+note bottom of UC_AgentPay
+  The agent pays from the agent's own wallet.
+  The customer gives cash and needs no account (US-17).
+end note
+
+note bottom of UC_Audit
+  Automatic actions (retries, reconciliation,
+  automatic unblock) are recorded with actor SYSTEM.
+end note
+
+@enduml
