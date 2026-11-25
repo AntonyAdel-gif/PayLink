@@ -1,0 +1,83 @@
+@startuml PayLink_UseCase_Admin_Support
+title PayLink - Use Cases 3/3: Admin, Support, Reconciliation and Audit
+left to right direction
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+actor "Admin" as Admin
+actor "Support Employee" as Support
+actor "Regulator" as Regulator
+actor "Biller\n(ElectroCo, AquaCo,\nTopUpNet, NetCo)" as Biller <<external system>>
+
+rectangle "PayLink System" {
+
+  package "Accounts and Wallet" {
+    usecase "Upgrade customer\nto Verified" as UC_Upgrade
+    usecase "Approve refund request" as UC_RefundApprove
+  }
+
+  package "Biller Catalog" {
+    usecase "Manage billers\nand services" as UC_ManageBillers
+  }
+
+  package "Payment Processing" {
+    usecase "Search payment\nby reference" as UC_Search
+    usecase "Block / unblock account" as UC_Block
+  }
+
+  package "Fees and Commissions" {
+    usecase "Edit fees and limits" as UC_EditFees
+  }
+
+  package "Reconciliation" {
+    usecase "Run daily reconciliation" as UC_Reconcile
+    usecase "Review reconciliation\ndifferences" as UC_ReviewDiff
+  }
+
+  package "Reporting and Audit" {
+    usecase "View daily totals" as UC_Totals
+    usecase "Record audit entry" as UC_Audit
+    usecase "Review audit records\n(read-only)" as UC_AuditView
+  }
+}
+
+Admin --> UC_ManageBillers
+Admin --> UC_Upgrade
+Admin --> UC_EditFees
+Admin --> UC_Totals
+
+Support --> UC_Search
+Support --> UC_Block
+Support --> UC_ReviewDiff
+Support --> UC_RefundApprove
+
+Regulator --> UC_AuditView : audit records only
+
+UC_Reconcile <-- Biller : settlement file
+
+UC_ManageBillers ..> UC_Audit : <<include>>
+UC_EditFees ..> UC_Audit : <<include>>
+UC_Block ..> UC_Audit : <<include>>
+UC_RefundApprove ..> UC_Audit : <<include>>
+UC_Upgrade ..> UC_Audit : <<include>>
+UC_Reconcile ..> UC_Audit : <<include>>
+
+UC_ReviewDiff ..> UC_Reconcile : <<extend>>\n[difference found]
+
+note bottom of UC_ReviewDiff
+  Reconciliation flags differences only.
+  It never changes a payment state by itself,
+  except Unknown to Completed (US-27).
+end note
+
+note right of Regulator
+  The regulator does not use the system directly.
+  It only reviews audit records (decision 10).
+end note
+
+note bottom of UC_Audit
+  Automatic actions (retries, reconciliation,
+  automatic unblock) are recorded with actor SYSTEM.
+end note
+
+@enduml

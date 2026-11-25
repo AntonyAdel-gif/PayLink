@@ -1,0 +1,165 @@
+@startuml PayLink_Class_Accounts_Wallet
+title PayLink - Class Diagram 1/5: Accounts and Wallet
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+enum VerificationLevel {
+  BASIC
+  VERIFIED
+}
+
+enum AccountStatus {
+  ACTIVE
+  BLOCKED
+}
+
+enum WalletOwnerType {
+  CUSTOMER
+  AGENT
+  SYSTEM
+}
+
+enum LedgerEntryType {
+  TOPUP
+  HOLD
+  HOLD_RELEASE
+  FEE_INCOME
+  COMMISSION
+  COMMISSION_PAID
+  REFUND
+}
+
+enum HoldStatus {
+  ACTIVE
+  RELEASED
+  CAPTURED
+}
+
+enum RefundRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+abstract class User {
+  - id : UUID
+  - name : String
+  - phoneNumber : String <<unique>>
+  - createdAt : DateTime
+}
+
+class Customer {
+  - verificationLevel : VerificationLevel
+  - status : AccountStatus
+  - blockedUntil : DateTime
+  + upgradeToVerified()
+  + block(until : DateTime)
+  + unblock()
+  + isBlocked(now : DateTime) : boolean
+}
+
+class Agent {
+  - terminalId : String
+}
+
+class Admin
+class SupportEmployee
+
+class Wallet {
+  - id : UUID
+  - ownerType : WalletOwnerType
+  - currency : String = "EGP"
+  + availableBalance() : Decimal
+  + heldBalance() : Decimal
+  + totalBalance() : Decimal
+}
+
+class LedgerEntry <<immutable>> {
+  - id : UUID
+  - type : LedgerEntryType
+  - amount : Decimal <<signed>>
+  - source : String
+  - paymentReference : String
+  - createdAt : DateTime
+  - createdBy : UUID
+  - reason : String
+}
+
+class Hold {
+  - id : UUID
+  - amount : Decimal
+  - status : HoldStatus
+  - createdAt : DateTime
+  + capture()
+  + release()
+}
+
+class WalletService {
+  + topUp(wallet, amount, source)
+  + placeHold(wallet, payment, amount) : Hold
+  + captureHold(hold)
+  + releaseHold(hold)
+  + payCommission(feeWallet, agentWallet, amount)
+  + creditEntry(wallet, type, amount, reason)
+}
+
+class RefundRequest {
+  - id : UUID
+  - status : RefundRequestStatus
+  - amount : Decimal
+  - requestedAt : DateTime
+  - decidedAt : DateTime
+  + approve(support : SupportEmployee)
+  + reject(support : SupportEmployee)
+}
+
+class Payment <<from Payment Processing>>
+
+User <|-- Customer
+User <|-- Agent
+User <|-- Admin
+User <|-- SupportEmployee
+
+Customer "1" -- "1" Wallet : owns
+Agent "1" -- "1" Wallet : owns
+Wallet "1" *-- "0..*" LedgerEntry
+Wallet "1" -- "0..*" Hold
+Hold "0..1" -- "1" Payment : reserves funds for
+
+WalletService ..> Wallet
+WalletService ..> LedgerEntry : creates
+WalletService ..> Hold : manages
+
+Customer "1" -- "0..*" RefundRequest : requests
+Payment "1" -- "0..1" RefundRequest
+RefundRequest "0..*" -- "0..1" SupportEmployee : decided by
+
+note right of Wallet
+  Balances are never stored.
+  availableBalance() = sum of all ledger entries.
+  heldBalance() = sum of ACTIVE holds.
+  totalBalance() = available + held.
+  A hold writes ONE new entry: HOLD, -amount.
+  A release writes HOLD_RELEASE, +amount.
+  Capturing a hold writes no extra debit:
+  the HOLD entry becomes the final charge.
+  A fee-income wallet (ownerType = SYSTEM)
+  receives the PayLink service fee and pays
+  the agent commission (COMMISSION_PAID).
+  Example (US-3): +500.00 and HOLD -352.50
+  gives available 147.50 and held 352.50.
+end note
+
+note bottom of RefundRequest
+  Refund of a COMPLETED payment (US-28):
+  the payment stays Completed;
+  a compensating REFUND ledger entry is created.
+end note
+
+note bottom of LedgerEntry
+  All money uses exact Decimal,
+  never floating point.
+end note
+
+@enduml

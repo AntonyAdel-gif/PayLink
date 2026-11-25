@@ -1,0 +1,151 @@
+@startuml PayLink_Class_Billers_Fees
+title PayLink - Class Diagram 3/5: Biller Catalog, Biller Integration and Fees
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+enum BillerOutcome {
+  PAID
+  REFUSED
+  ACCEPTED
+  TIMEOUT
+}
+
+' ---------------- Biller Catalog ----------------
+package "Biller Catalog" {
+  class Biller {
+    - id : UUID
+    - name : String
+    - protocol : String
+    - active : boolean
+    + disable()
+    + enable()
+  }
+
+  class Service {
+    - id : UUID
+    - name : String
+    - minAmount : Decimal
+    - maxAmount : Decimal
+    - active : boolean
+  }
+
+  class RequiredField {
+    - name : String
+    - label : String
+    - dataType : String
+  }
+}
+
+' ---------------- Biller Integration (Adapter + Factory) ----------------
+package "Biller Integration" {
+  interface BillerAdapter {
+    + inquire(accountRef : String) : BillInfo
+    + pay(payment : Payment) : BillerResult
+    + queryStatus(reference : String) : BillerResult
+  }
+
+  class ElectroCoAdapter
+  class AquaCoAdapter
+  class TopUpNetAdapter
+  class NetCoBatchAdapter <<optional>>
+
+  class BillerAdapterFactory {
+    + forBiller(biller : Biller) : BillerAdapter
+  }
+
+  class BillInfo <<value object>> {
+    - amountDue : Decimal
+    - customerName : String
+  }
+
+  class BillerResult <<value object>> {
+    - outcome : BillerOutcome
+    - billerReference : String
+    - errorCode : String
+    - message : String
+  }
+}
+
+' ---------------- Fees and Commissions (Strategy) ----------------
+package "Fees and Commissions" {
+  interface FeeStrategy {
+    + calculate(amount : Decimal) : Decimal
+  }
+
+  class FixedFeeStrategy {
+    - fixedAmount : Decimal
+  }
+
+  class PercentageFeeStrategy {
+    - percent : Decimal
+    - minimumFee : Decimal
+  }
+
+  class TieredFeeStrategy {
+    - threshold : Decimal
+    - lowFee : Decimal
+    - highFee : Decimal
+  }
+
+  class Promotion {
+    - startDate : Date
+    - endDate : Date
+    + isActive(date : Date) : boolean
+  }
+
+  class FeeRule {
+    - strategyType : String
+    - parameters : Map
+  }
+
+  class FeeCalculator {
+    + calculateFee(service : Service, amount : Decimal, date : Date) : Decimal
+  }
+
+  class CommissionCalculator {
+    - commissionPercent : Decimal = 40%
+    + calculate(fee : Decimal) : Decimal
+  }
+}
+
+class Payment <<from Payment Processing>>
+
+Biller "1" *-- "1..*" Service
+Service "1" *-- "0..*" RequiredField
+
+BillerAdapter <|.. ElectroCoAdapter
+BillerAdapter <|.. AquaCoAdapter
+BillerAdapter <|.. TopUpNetAdapter
+BillerAdapter <|.. NetCoBatchAdapter
+
+BillerAdapterFactory ..> BillerAdapter : creates
+BillerAdapterFactory ..> Biller : reads
+BillerAdapter ..> BillInfo
+BillerAdapter ..> BillerResult
+BillerAdapter ..> Payment
+
+FeeStrategy <|.. FixedFeeStrategy
+FeeStrategy <|.. PercentageFeeStrategy
+FeeStrategy <|.. TieredFeeStrategy
+
+FeeCalculator ..> FeeStrategy : selects by service
+FeeCalculator ..> FeeRule : reads config
+FeeCalculator ..> Promotion : checks
+Service "1" -- "1" FeeRule
+Promotion "0..*" -- "1" Biller : applies to
+CommissionCalculator ..> Payment
+
+note bottom of BillerAdapter
+  Each adapter hides one biller's protocol:
+  ElectroCo REST/JSON, AquaCo XML,
+  TopUpNet async with callback, NetCo daily CSV.
+  Adding a biller = a new adapter + configuration only.
+end note
+
+note bottom of FeeRule
+  Fee values live in configuration
+  (database), not in code.
+end note
+
+@enduml

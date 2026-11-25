@@ -1,0 +1,171 @@
+@startuml PayLink_Sequence_Pay_A_Bill
+title PayLink - Sequence Diagram: Pay a Bill (example: Sara pays ElectroCo)
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+actor "Customer\n(Sara)" as C
+participant "Mobile App" as App
+participant "PaymentController\n(REST API)" as API
+participant "PaymentService" as PS
+participant "FeeCalculator" as FC
+participant "FraudChain" as FR
+participant "WalletService" as WS
+participant "Payment\n(state)" as P
+participant "BillerAdapterFactory" as F
+participant "ElectroCoAdapter" as A
+participant "ElectroCo\n(mock biller)" as B
+participant "PaymentEventPublisher" as EP
+participant "NotificationService" as NS
+participant "SMS / Push\nProvider" as SMS
+database "Database\n(ledger, payment,\naudit log)" as DB
+
+note over C, App
+  Agent variant (US-17): an agent pays for a customer who
+  gives cash. The agent logs in instead of the customer;
+  the hold, the charge and the commission all use the
+  agent's wallet. The customer needs no account.
+end note
+
+== Step 1: Login ==
+C -> App : open app and log in
+App -> API : authenticate
+API --> App : session for Sara (Basic level)
+
+== Steps 2 and 3: Bill inquiry, fee and total ==
+C -> App : enter meter number
+App -> API : POST /billers/{id}/inquiry\n{meterNumber}
+API -> PS : inquire(serviceId, meterNumber)
+PS -> F : forBiller(ElectroCo)
+F --> PS : ElectroCoAdapter
+PS -> A : inquire(meterNumber)
+A -> B : GET bill (REST/JSON)
+alt meter number exists
+  B --> A : amountDue = 350.00 EGP
+  A --> PS : BillInfo(350.00)
+  PS -> FC : calculateFee(service, 350.00, today)
+  FC --> PS : 2.50 EGP (fixed fee, no promotion)
+  PS --> API : Quote(amount 350.00, fee 2.50, total 352.50)
+  API --> App : 200 OK with Quote
+  App --> C : show 350.00 + 2.50 = 352.50 EGP
+else meter number not found
+  B --> A : not found
+  A --> PS : error
+  PS --> API : bill not found (no payment created)
+  API --> App : 404 with clear message
+end
+
+== Confirm and create the payment ==
+C -> App : confirm payment
+App -> API : POST /payments\nIdempotency-Key: K1
+API -> PS : pay(request, K1)
+PS -> DB : find payment by idempotency key K1
+alt K1 already used (duplicate request, hard case 1)
+  DB --> PS : existing payment
+  PS --> API : original result (no new payment, no new charge)
+  API --> App : 200 OK with original result
+else new key
+  DB --> PS : not found
+  PS -> P : create(reference PL-xxxx, 352.50)
+  P -> DB : save payment, status = Initiated\n+ PaymentEvent
+
+  == Step 4: Fraud checks ==
+  PS -> FR : evaluate(customer, 350.00, now)
+  note right of FR
+    Chain in order: blocked account,
+    amount limits, daily limit, velocity
+  end note
+  alt a rule fails
+    FR --> PS : FraudResult(passed = false, reason)
+    PS -> P : reject(reason)
+    P -> DB : status = Rejected + PaymentEvent
+    PS --> API : Rejected with reason
+    API --> App : 200 OK, status Rejected + reason
+    App --> C : show clear reason
+  else all rules pass
+    FR --> PS : FraudResult(passed = true)
+
+    == Step 5: Hold the money ==
+    PS -> WS : placeHold(wallet, payment, 352.50)
+    note right of WS
+      One database transaction with a lock
+      on the wallet row, so two payments
+      at the same moment cannot both succeed
+      (hard case 4).
+    end note
+    WS -> DB : lock wallet, available balance =\nsum of its ledger entries
+    alt available balance < 352.50
+      WS --> PS : insufficient funds
+      PS -> P : reject("insufficient funds")
+      P -> DB : status = Rejected + PaymentEvent
+      PS --> API : Rejected
+      API --> App : status Rejected + reason
+    else enough funds
+      WS -> DB : ledger: HOLD -352.50 (one new entry)\n+ Hold(ACTIVE, 352.50) + audit record
+      WS --> PS : Hold created
+      PS -> P : holdFunds()
+      P -> DB : status = FundsHeld + PaymentEvent
+
+      == Step 6: Call the biller ==
+      PS -> P : sendToBiller()
+      P -> DB : status = SentToBiller + PaymentEvent
+      PS -> A : pay(payment) with unique reference
+      A -> B : POST payment (10-second timeout)
+
+      alt Step 7a: biller confirms in time
+        B --> A : paid
+        A --> PS : BillerResult(PAID)
+        PS -> WS : captureHold(hold)
+        WS -> DB : Hold -> CAPTURED (the HOLD entry is the\nfinal charge, no extra debit)\nledger: +2.50 FEE_INCOME (PayLink fee wallet)\n+ audit records
+        opt agent variant: the payer is an agent (US-17)
+          PS -> WS : pay agent commission (40% of 2.50 = 1.00 EGP)
+          WS -> DB : ledger: -1.00 COMMISSION_PAID (PayLink fee wallet)\n+1.00 COMMISSION (agent wallet)\n+ audit records
+        end
+        PS -> P : confirm()
+        P -> DB : status = Completed + PaymentEvent
+        PS -> EP : publish(PaymentEvent: Completed)
+        PS --> API : Completed
+        API --> App : 200 OK, status Completed
+        App --> C : show success
+
+        == Step 8: Receipt ==
+        EP -> NS : onPaymentEvent(Completed)
+        NS -> SMS : send SMS and push message
+        note right of NS
+          If the provider is down, the payment
+          stays Completed. The message is retried
+          3 times, then marked undelivered
+          (hard case 5).
+        end note
+        SMS --> C : SMS and push notification
+
+      else Step 7b: biller refuses
+        B --> A : refused (error code)
+        A --> PS : BillerResult(REFUSED, code)
+        PS -> P : refuse(reason)
+        P -> DB : status = Failed + PaymentEvent
+        ref over PS, WS, NS
+          Release the hold, mark Refunded and notify
+          (see sequence-refund-failed.puml)
+        end ref
+        PS --> API : Failed, hold released
+        API --> App : status Failed + clear reason
+
+      else Step 7c: no answer within 10 seconds (hard case 2)
+        PS -> P : timeout()
+        P -> DB : status = Unknown + PaymentEvent\n(money stays held)
+        PS -> PS : schedule RetryCommand\n(re-query after 1, 5 and 15 minutes)
+        PS --> API : Unknown ("being processed")
+        API --> App : status Unknown
+        App --> C : "Your payment is being processed"
+        note over PS, B
+          Later, a re-query or callback turns Unknown into
+          Completed or Failed. The settlement file can only turn it into Completed.
+          Unknown is never refunded automatically.
+        end note
+      end
+    end
+  end
+end
+
+@enduml

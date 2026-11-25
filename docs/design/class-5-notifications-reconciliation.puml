@@ -1,0 +1,123 @@
+@startuml PayLink_Class_Notifications_Reconciliation
+title PayLink - Class Diagram 5/5: Notifications and Reconciliation
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+enum NotificationChannel {
+  SMS
+  PUSH
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  UNDELIVERED
+}
+
+' ---------------- Notifications (Observer) ----------------
+package "Notifications" {
+  interface PaymentObserver {
+    + onPaymentEvent(event : PaymentEvent)
+  }
+
+  class PaymentEventPublisher {
+    + subscribe(o : PaymentObserver)
+    + publish(event : PaymentEvent)
+  }
+
+  class NotificationService {
+    + send(message : Notification)
+    + retryFailed()
+  }
+
+  class Notification {
+    - id : UUID
+    - channel : NotificationChannel
+    - recipient : String
+    - body : String
+    - status : NotificationStatus
+    - attempts : int
+    - lastAttemptAt : DateTime
+  }
+
+  class NotificationTemplate {
+    - code : String
+    - channel : NotificationChannel
+    - text : String
+  }
+}
+
+' ---------------- Reconciliation ----------------
+package "Reconciliation" {
+  class SettlementFile {
+    - id : UUID
+    - fileDate : Date
+    - receivedAt : DateTime
+  }
+
+  class SettlementRecord {
+    - billerReference : String
+    - paymentReference : String
+    - amount : Decimal
+  }
+
+  class ReconciliationReport {
+    - id : UUID
+    - runDate : Date
+    - totalMatched : int
+    - totalDifferences : int
+  }
+
+  class ReconciliationDifference {
+    - paymentReference : String
+    - differenceType : String
+    - reviewed : boolean
+  }
+
+  class ReconciliationService {
+    + run(file : SettlementFile) : ReconciliationReport
+  }
+}
+
+class PaymentEvent <<from Payment Processing>>
+class Payment <<from Payment Processing>>
+class PaymentService <<from Payment Processing>>
+class User <<from Accounts>>
+class Biller <<from Biller Catalog>>
+
+PaymentService ..> PaymentEventPublisher
+PaymentEventPublisher "1" o-- "0..*" PaymentObserver
+PaymentObserver <|.. NotificationService
+PaymentEventPublisher ..> PaymentEvent
+
+NotificationService ..> Notification : creates
+NotificationService ..> NotificationTemplate : uses
+User "1" -- "0..*" Notification : receives (the payer)
+
+SettlementFile "1" *-- "0..*" SettlementRecord
+SettlementFile "0..*" -- "1" Biller
+ReconciliationReport "1" *-- "0..*" ReconciliationDifference
+ReconciliationService ..> SettlementFile
+ReconciliationService ..> ReconciliationReport
+ReconciliationService ..> Payment : compares with
+ReconciliationDifference "0..*" -- "0..1" Payment
+
+note bottom of NotificationService
+  A failed SMS or push message is retried 3 times,
+  then marked UNDELIVERED.
+  A notification failure never stops a payment.
+  The message goes to the payer's phone (for an agent
+  payment, the agent: to confirm with the TA).
+end note
+
+note bottom of ReconciliationService
+  Flags differences for support to review.
+  The only automatic state change is
+  Unknown -> Completed when the file lists it as paid.
+  Any other difference (for example Failed in PayLink
+  but listed as paid) is only flagged, never changed.
+  Reconciliation never fails or refunds an Unknown payment.
+end note
+
+@enduml

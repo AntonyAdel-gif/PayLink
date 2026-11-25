@@ -1,0 +1,83 @@
+@startuml PayLink_Sequence_Refund_Failed_Payment
+title PayLink - Sequence Diagram: Refund a Failed Payment (example: AquaCo refuses)
+skinparam shadowing false
+skinparam sequenceMessageAlign left
+autonumber
+
+actor "Customer" as C
+participant "AquaCo\n(mock biller)" as B
+participant "AquaCoAdapter" as A
+participant "PaymentService" as PS
+participant "Payment\n(state)" as P
+participant "WalletService" as WS
+participant "PaymentEventPublisher" as EP
+participant "NotificationService" as NS
+participant "SMS / Push\nProvider" as SMS
+database "Database\n(ledger, payment,\naudit log)" as DB
+
+note over P
+  Starting point: the payment is SentToBiller
+  and 352.50 EGP is held (hold is ACTIVE).
+end note
+
+== Path 1: the biller refuses (hard case 3) ==
+PS -> A : pay(payment)
+A -> B : send payment (XML)
+B --> A : refused (error code)
+A --> PS : BillerResult(REFUSED, errorCode, message)
+note right of A
+  The adapter translates the AquaCo error code
+  into one clear PayLink reason.
+end note
+
+PS -> P : refuse(reason)
+P -> DB : SentToBiller -> Failed\n+ PaymentEvent(reason)
+
+== Path 2: an Unknown payment turns out to be refused ==
+note over PS, B
+  Same steps from here, but the trigger is different:
+  a re-query (after 1, 5 or 15 minutes) or a TopUpNet
+  callback says the biller refused it.
+  Unknown -> Failed, then continue below.
+  The nightly reconciliation cannot do this: it only
+  flags differences for support (and moves
+  Unknown -> Completed).
+end note
+
+== Release the hold and refund ==
+PS -> WS : releaseHold(hold)
+WS -> DB : lock wallet
+WS -> DB : ledger: HOLD_RELEASE +352.50 (one new entry)\nHold status = RELEASED\n+ audit record (who, when, why)
+WS --> PS : hold released, available balance restored
+
+PS -> P : refund()
+P -> DB : Failed -> Refunded\n+ PaymentEvent
+note right of P
+  No fee income and no agent commission
+  are credited, because the payment
+  did not complete (US-17). The hold goes back
+  to the wallet that paid (the agent's wallet
+  for an agent payment).
+end note
+
+== Notify the customer ==
+PS -> EP : publish(PaymentEvent: Failed / Refunded)
+EP -> NS : onPaymentEvent
+NS -> SMS : send SMS with the clear reason
+alt provider works
+  SMS --> C : SMS: payment failed, money returned
+else provider is down
+  SMS --> NS : error
+  NS -> NS : retry up to 3 times,\nthen mark UNDELIVERED
+  note right of NS
+    The refund is already done.
+    A notification problem never undoes it.
+  end note
+end
+
+== Guard: a direct refund of an Unknown payment is refused ==
+PS -> P : refund()   [payment is Unknown]
+P --> PS : IllegalTransition\n(only Failed can become Refunded)
+P -> DB : state stays Unknown, attempt logged
+
+@enduml
