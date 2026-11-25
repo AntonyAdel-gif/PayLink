@@ -1,0 +1,135 @@
+@startuml PayLink_UseCase_Overview
+title PayLink - Use Case Overview (connects detail diagrams 1/3, 2/3 and 3/3)
+left to right direction
+skinparam packageStyle rectangle
+skinparam shadowing false
+
+actor "Customer" as Customer
+actor "Agent" as Agent
+actor "Admin" as Admin
+actor "Support Employee" as Support
+actor "Regulator" as Regulator
+actor "Biller\n(ElectroCo, AquaCo,\nTopUpNet, NetCo)" as Biller <<external system>>
+actor "SMS / Push\nProvider" as Notifier <<external system>>
+
+rectangle "PayLink System" {
+
+  package "Accounts and Wallet\n[detail: diagrams 1/3 and 3/3]" {
+    usecase "Register, view balance,\ntop up wallet" as UC_Wallet
+    usecase "Upgrade to Verified" as UC_Upgrade
+    usecase "Request / approve refund\nof completed payment" as UC_Refund
+    usecase "Hold funds" as UC_Hold
+  }
+
+  package "Biller Catalog\n[detail: diagrams 1/3 and 3/3]" {
+    usecase "View billers and\nrequired fields" as UC_ViewBillers
+    usecase "Manage billers\nand services" as UC_ManageBillers
+  }
+
+  package "Payment Processing\n[detail: diagrams 1/3, 2/3 and 3/3]" {
+    usecase "Run bill inquiry" as UC_Inquiry
+    usecase "Pay a bill" as UC_Pay
+    usecase "Release hold and refund\nfailed payment" as UC_ReleaseHold
+    usecase "Search payment /\nblock and unblock account" as UC_Support
+  }
+
+  package "Fraud Checks\n[detail: diagram 2/3]" {
+    usecase "Run fraud checks" as UC_Fraud
+  }
+
+  package "Fees and Commissions\n[detail: diagrams 1/3, 2/3 and 3/3]" {
+    usecase "Calculate fee" as UC_Fee
+    usecase "Credit agent commission" as UC_Commission
+    usecase "Edit fees and limits" as UC_EditFees
+  }
+
+  package "Biller Integration\n[detail: diagram 2/3]" {
+    usecase "Send payment to biller" as UC_CallBiller
+    usecase "Re-query Unknown payment /\nreceive TopUpNet callback" as UC_Async
+  }
+
+  package "Notifications\n[detail: diagram 2/3]" {
+    usecase "Send SMS / push message\n(retry 3 times)" as UC_Notify
+  }
+
+  package "Reconciliation\n[detail: diagram 3/3]" {
+    usecase "Run daily reconciliation" as UC_Reconcile
+    usecase "Review differences" as UC_ReviewDiff
+  }
+
+  package "Reporting and Audit\n[detail: diagrams 1/3, 2/3 and 3/3]" {
+    usecase "Record audit entry" as UC_Audit
+    usecase "Review audit records\n(read-only)" as UC_AuditView
+    usecase "View daily totals" as UC_Totals
+  }
+}
+
+' ---------- Actors ----------
+Customer --> UC_Wallet
+Customer --> UC_ViewBillers
+Customer --> UC_Inquiry
+Customer --> UC_Pay
+Customer --> UC_Refund
+
+Agent --> UC_Wallet
+Agent --> UC_Pay
+
+Admin --> UC_ManageBillers
+Admin --> UC_Upgrade
+Admin --> UC_EditFees
+Admin --> UC_Totals
+
+Support --> UC_Support
+Support --> UC_Refund
+Support --> UC_ReviewDiff
+
+Regulator --> UC_AuditView : audit records only
+
+UC_CallBiller --> Biller
+UC_Async <-- Biller
+UC_Reconcile <-- Biller : settlement file
+UC_Notify --> Notifier
+
+' ---------- Links between modules ----------
+UC_Inquiry ..> UC_Fee : <<include>>
+UC_Pay ..> UC_Inquiry : <<include>>
+UC_Pay ..> UC_Fraud : <<include>>
+UC_Pay ..> UC_Hold : <<include>>
+UC_Pay ..> UC_CallBiller : <<include>>
+
+UC_Async ..> UC_Pay : <<extend>>\n[timeout / async biller]
+UC_ReleaseHold ..> UC_Pay : <<extend>>\n[biller refuses]
+UC_Commission ..> UC_Pay : <<extend>>\n[agent payment completes]
+UC_Notify ..> UC_Pay : <<extend>>\n[completed or failed]
+UC_ReviewDiff ..> UC_Reconcile : <<extend>>\n[difference found]
+
+UC_Wallet ..> UC_Audit : <<include>>
+UC_Hold ..> UC_Audit : <<include>>
+UC_ManageBillers ..> UC_Audit : <<include>>
+UC_EditFees ..> UC_Audit : <<include>>
+UC_Support ..> UC_Audit : <<include>>
+UC_Refund ..> UC_Audit : <<include>>
+UC_Upgrade ..> UC_Audit : <<include>>
+UC_Pay ..> UC_Audit : <<include>>
+UC_ReleaseHold ..> UC_Audit : <<include>>
+UC_Commission ..> UC_Audit : <<include>>
+UC_Reconcile ..> UC_Audit : <<include>>
+
+note bottom of UC_Pay
+  This overview shows modules and how they link.
+  Use cases that are grouped here (for example
+  "Register, view balance, top up wallet") are drawn
+  separately in the detail diagrams.
+end note
+
+note right of Regulator
+  The regulator does not use the system directly.
+  It only reviews audit records (decision 10).
+end note
+
+note bottom of UC_Audit
+  Automatic actions (retries, reconciliation,
+  automatic unblock) are recorded with actor SYSTEM.
+end note
+
+@enduml

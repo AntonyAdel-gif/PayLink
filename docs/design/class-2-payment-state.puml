@@ -1,0 +1,151 @@
+@startuml PayLink_Class_Payment_State
+title PayLink - Class Diagram 2/5: Payment Processing (State pattern)
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+enum PaymentStatus {
+  INITIATED
+  FUNDS_HELD
+  SENT_TO_BILLER
+  COMPLETED
+  FAILED
+  UNKNOWN
+  REJECTED
+  REFUNDED
+}
+
+class Payment {
+  - reference : String <<unique>>
+  - idempotencyKey : String <<unique>>
+  - amount : Decimal
+  - fee : Decimal
+  - totalAmount : Decimal
+  - billerAccountRef : String
+  - status : PaymentStatus
+  - rejectionReason : String
+  - createdAt : DateTime
+  - updatedAt : DateTime
+  + holdFunds()
+  + reject(reason : String)
+  + sendToBiller()
+  + confirm()
+  + refuse(reason : String)
+  + timeout()
+  + refund()
+}
+
+class PaymentEvent <<immutable>> {
+  - id : UUID
+  - fromStatus : PaymentStatus
+  - toStatus : PaymentStatus
+  - reason : String
+  - occurredAt : DateTime
+}
+
+interface PaymentState {
+  + holdFunds(p : Payment)
+  + reject(p : Payment, reason : String)
+  + sendToBiller(p : Payment)
+  + confirm(p : Payment)
+  + refuse(p : Payment, reason : String)
+  + timeout(p : Payment)
+  + refund(p : Payment)
+}
+
+class InitiatedState
+class FundsHeldState
+class SentToBillerState
+class CompletedState <<final>>
+class FailedState
+class UnknownState
+class RejectedState <<final>>
+class RefundedState <<final>>
+
+class PaymentService {
+  + inquire(serviceId, billerAccountRef) : Quote
+  + pay(request, idempotencyKey) : Payment
+  + handleCallback(reference, result)
+  + search(reference) : Payment
+}
+
+class Quote <<value object>> {
+  - amount : Decimal
+  - fee : Decimal
+  - total : Decimal
+}
+
+class RetryCommand {
+  - attemptNumber : int
+  - delayMinutes : int
+  + execute()
+}
+
+class Customer <<from Accounts>>
+class Agent <<from Accounts>>
+class Hold <<from Accounts>>
+class Wallet <<from Accounts>>
+class WalletService <<from Accounts>>
+class Service <<from Biller Catalog>>
+class BillerAdapterFactory <<from Biller Integration>>
+class FeeCalculator <<from Fees>>
+class FraudChain <<from Fraud Checks>>
+class PaymentEventPublisher <<from Notifications>>
+
+Wallet "1" -- "0..*" Payment : paid from
+Customer "0..1" -- "0..*" Payment : initiates (own wallet)
+Agent "0..1" -- "0..*" Payment : initiates (agent wallet)
+Service "1" -- "0..*" Payment
+Hold "0..1" -- "1" Payment
+
+Payment "1" *-- "1..*" PaymentEvent : history
+Payment "1" --> "1" PaymentState : current state
+
+PaymentState <|.. InitiatedState
+PaymentState <|.. FundsHeldState
+PaymentState <|.. SentToBillerState
+PaymentState <|.. CompletedState
+PaymentState <|.. FailedState
+PaymentState <|.. UnknownState
+PaymentState <|.. RejectedState
+PaymentState <|.. RefundedState
+
+RetryCommand "0..*" --> "1" Payment : re-queries
+
+PaymentService ..> Payment : orchestrates
+PaymentService ..> Quote : returns
+PaymentService ..> RetryCommand : schedules
+PaymentService ..> FraudChain
+PaymentService ..> FeeCalculator
+PaymentService ..> WalletService
+PaymentService ..> BillerAdapterFactory
+PaymentService ..> PaymentEventPublisher
+
+note right of Payment
+  Allowed transitions only:
+  Initiated -> FundsHeld | Rejected
+  FundsHeld -> SentToBiller
+  SentToBiller -> Completed | Failed | Unknown
+  Unknown -> Completed | Failed
+  Failed -> Refunded
+  Completed, Rejected, Refunded are final.
+  Unknown is never refunded directly.
+  Unknown -> Failed only when the biller itself
+  refuses (re-query or callback).
+  Reconciliation only moves Unknown -> Completed.
+end note
+
+note bottom of Payment
+  Exactly one initiator: a Customer (pays from the
+  customer's wallet) or an Agent (pays from the agent's
+  wallet; the customer needs no account, US-17).
+  The wallet that pays is the payment's wallet.
+end note
+
+note bottom of PaymentState
+  The status enum is what is saved in the database.
+  The state classes hold the behaviour and
+  refuse any transition not listed above.
+end note
+
+@enduml

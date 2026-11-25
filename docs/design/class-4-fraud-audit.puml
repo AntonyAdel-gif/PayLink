@@ -1,0 +1,117 @@
+@startuml PayLink_Class_Fraud_Audit
+title PayLink - Class Diagram 4/5: Fraud Checks, Audit and Configuration
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+hide empty members
+
+enum VerificationLevel {
+  BASIC
+  VERIFIED
+}
+
+enum ActorType {
+  USER
+  SYSTEM
+}
+
+' ---------------- Fraud Checks (Chain of Responsibility) ----------------
+package "Fraud Checks" {
+  abstract class FraudRule {
+    # next : FraudRule
+    + setNext(rule : FraudRule) : FraudRule
+    + check(ctx : PaymentContext) : FraudResult
+  }
+
+  class BlockedAccountRule
+  class AmountLimitRule
+  class DailyLimitRule
+  class VelocityRule
+
+  class FraudChain {
+    + evaluate(ctx : PaymentContext) : FraudResult
+  }
+
+  class PaymentContext <<value object>> {
+    - amount : Decimal
+    - requestedAt : DateTime
+  }
+
+  class FraudResult <<value object>> {
+    - passed : boolean
+    - reason : String
+  }
+}
+
+' ---------------- Audit and Configuration ----------------
+package "Audit and Configuration" {
+  class AuditLog <<immutable>> {
+    - id : UUID
+    - actorId : UUID <<empty for SYSTEM>>
+    - actorType : ActorType
+    - action : String
+    - entityType : String
+    - entityId : String
+    - oldValue : String
+    - newValue : String
+    - reason : String
+    - occurredAt : DateTime
+  }
+
+  class LimitConfig {
+    - verificationLevel : VerificationLevel
+    - dailyLimit : Decimal
+    - minPayment : Decimal
+    - maxPayment : Decimal
+  }
+}
+
+class User <<from Accounts>>
+class PaymentService <<from Payment Processing>>
+
+FraudRule <|-- BlockedAccountRule
+FraudRule <|-- AmountLimitRule
+FraudRule <|-- DailyLimitRule
+FraudRule <|-- VelocityRule
+FraudRule "1" o-- "0..1" FraudRule : next
+
+FraudChain "1" o-- "1" FraudRule : first rule
+FraudChain ..> PaymentContext
+FraudChain ..> FraudResult
+PaymentContext "1" --> "1" User : payer (customer or agent)
+
+AmountLimitRule ..> LimitConfig
+DailyLimitRule ..> LimitConfig
+LimitConfig "0..*" -- "1" VerificationLevel
+
+PaymentService ..> FraudChain
+User "0..1" -- "0..*" AuditLog : actor (none for SYSTEM)
+
+note right of FraudChain
+  Order of the chain:
+  1. BlockedAccountRule
+  2. AmountLimitRule (min 5, max 10,000)
+  3. DailyLimitRule (5,000 Basic / 30,000 Verified)
+  4. VelocityRule (5 payments / 60 s,
+     then block for 10 minutes)
+  The first rule that fails stops the chain.
+  Daily limit counts the amount only (no fee) and
+  ignores Failed and Rejected payments.
+  Velocity counts every attempt, including Rejected
+  ones, but not a repeat with the same idempotency key.
+end note
+
+note bottom of AuditLog
+  Every money movement and admin action
+  gets one record: who, when and why.
+  Automatic actions (retries, reconciliation,
+  automatic unblock) use actorType SYSTEM.
+end note
+
+note bottom of LimitConfig
+  Limits are edited by an admin
+  without redeploying (US-20).
+  Open question: which limit applies to payments
+  made by an agent (an agent has no verification level).
+end note
+
+@enduml

@@ -1,0 +1,139 @@
+@startuml PayLink_Class_Overview
+title PayLink - Class Overview (connects detail diagrams 1/5 to 5/5)
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam packageStyle rectangle
+hide empty members
+
+' Only the key classes of each module are shown, without attributes.
+' Full members are in the detail diagrams.
+
+package "Accounts and Wallet\n[detail: class-1]" {
+  abstract class User
+  class Customer
+  class Agent
+  class Wallet
+  class LedgerEntry
+  class Hold
+  class WalletService
+  class RefundRequest
+}
+
+package "Biller Catalog\n[detail: class-3]" {
+  class Biller
+  class Service
+}
+
+package "Payment Processing\n[detail: class-2]" {
+  class PaymentService
+  class Payment
+  interface PaymentState
+  class PaymentEvent
+  class RetryCommand
+}
+
+package "Biller Integration\n[detail: class-3]" {
+  class BillerAdapterFactory
+  interface BillerAdapter
+  class "ElectroCo / AquaCo /\nTopUpNet / NetCo adapters" as Adapters
+}
+
+package "Fees and Commissions\n[detail: class-3]" {
+  class FeeCalculator
+  interface FeeStrategy
+  class CommissionCalculator
+}
+
+package "Fraud Checks\n[detail: class-4]" {
+  class FraudChain
+  abstract class FraudRule
+  class LimitConfig
+}
+
+package "Notifications\n[detail: class-5]" {
+  class PaymentEventPublisher
+  interface PaymentObserver
+  class NotificationService
+}
+
+package "Reconciliation\n[detail: class-5]" {
+  class ReconciliationService
+  class SettlementFile
+}
+
+package "Audit\n[detail: class-4]" {
+  class AuditLog
+}
+
+' ---------- Inside Accounts and Wallet ----------
+User <|-- Customer
+User <|-- Agent
+Customer "1" -- "1" Wallet
+Agent "1" -- "1" Wallet
+Wallet "1" *-- "0..*" LedgerEntry
+Wallet "1" -- "0..*" Hold
+WalletService ..> Wallet
+
+' ---------- Payment Processing is the center ----------
+PaymentService ..> Payment : orchestrates
+Payment --> PaymentState
+Payment "1" *-- "1..*" PaymentEvent
+RetryCommand --> Payment
+PaymentService ..> RetryCommand
+
+Wallet "1" -- "0..*" Payment : paid from
+Customer "0..1" -- "0..*" Payment : initiates (own wallet)
+Agent "0..1" -- "0..*" Payment : initiates (agent wallet)
+Service "1" -- "0..*" Payment
+Hold "0..1" -- "1" Payment
+Payment "1" -- "0..1" RefundRequest
+
+' ---------- Links from Payment Processing to the other modules ----------
+PaymentService ..> FraudChain : 1. check
+PaymentService ..> FeeCalculator : 2. fee
+PaymentService ..> WalletService : 3. hold, capture, release
+PaymentService ..> BillerAdapterFactory : 4. call biller
+PaymentService ..> PaymentEventPublisher : 5. publish events
+
+' ---------- Biller side ----------
+Biller "1" *-- "1..*" Service
+BillerAdapterFactory ..> Biller : reads
+BillerAdapterFactory ..> BillerAdapter : creates
+BillerAdapter <|.. Adapters
+
+' ---------- Fees ----------
+FeeCalculator ..> FeeStrategy
+CommissionCalculator ..> Payment
+
+' ---------- Fraud ----------
+FraudChain "1" o-- "1" FraudRule : first rule
+FraudRule ..> LimitConfig
+
+' ---------- Notifications (Observer, later event-driven) ----------
+PaymentEventPublisher "1" o-- "0..*" PaymentObserver
+PaymentObserver <|.. NotificationService
+
+' ---------- Reconciliation ----------
+ReconciliationService ..> SettlementFile
+ReconciliationService ..> Payment : compares with
+SettlementFile "0..*" -- "1" Biller
+
+' ---------- Audit ----------
+User "1" -- "0..*" AuditLog : actor
+
+note bottom of Adapters
+  Modifiability rule: adding a biller or changing
+  a biller API (ElectroCo v2) touches only the
+  Biller Integration package and configuration.
+  No arrow from any other module points to a
+  specific adapter.
+end note
+
+note right of PaymentService
+  Payment Processing coordinates the others.
+  Notifications and Reconciliation connect only
+  through events and the payment data, so they
+  can later move to a message broker (Phase 2).
+end note
+
+@enduml
