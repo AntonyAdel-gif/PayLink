@@ -9,7 +9,12 @@ WORKDIR /workspace
 # and re-used until pom.xml changes.
 COPY mvnw pom.xml ./
 COPY .mvn .mvn
-RUN chmod +x mvnw && ./mvnw -B -ntp dependency:go-offline
+# Retried up to 3 times so one dropped connection does not fail the whole build.
+RUN chmod +x mvnw && \
+    for attempt in 1 2 3; do \
+      ./mvnw -B -ntp dependency:go-offline && exit 0; \
+      echo "Dependency download failed (attempt $attempt), retrying..."; sleep 10; \
+    done; exit 1
 
 # Now copy the source and package. Tests run in the CI pipeline, not in the image build.
 COPY src src
@@ -37,7 +42,9 @@ EXPOSE 8080
 # Size the heap from the container memory limit instead of the host's RAM.
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=75"
 
-HEALTHCHECK --interval=10s --timeout=3s --start-period=60s --retries=5 \
-  CMD curl -fs http://localhost:8080/actuator/health/readiness || exit 1
+# The JRE image has no curl/wget, so the check uses bash's built-in /dev/tcp to call
+# /actuator/health/readiness and looks for "status":"UP" in the response.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=5 \
+  CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf "GET /actuator/health/readiness HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3 && timeout 4 cat <&3 | grep -q "\"status\":\"UP\""'
 
 ENTRYPOINT ["java", "org.springframework.boot.loader.launch.JarLauncher"]
