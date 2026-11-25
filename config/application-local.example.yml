@@ -1,0 +1,6 @@
+# Copy this file to config/application-local.yml (git-ignored) and fill in your local values.
+# Run with:  .\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
+spring:
+  datasource:
+    username: paylink_app
+    password: CHANGE_ME
