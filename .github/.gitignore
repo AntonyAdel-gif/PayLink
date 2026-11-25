@@ -1,0 +1,80 @@
+# ============================================================
+# PayLink — .gitignore
+# Java (Spring Boot, Maven) + SQL Server + Docker
+# ============================================================
+
+# ---------- Build output (Maven) ----------
+target/
+!.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+# ---------- Compiled / packaged files ----------
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+hs_err_pid*
+replay_pid*
+
+# ---------- Logs ----------
+*.log
+logs/
+
+# ---------- Secrets and local environment ----------
+# Real credentials (SA password, connection strings) must never be committed.
+# Commit a .env.example with placeholder values instead.
+.env
+.env.*
+!.env.example
+application-local.properties
+application-local.yml
+
+# ---------- SQL Server local files ----------
+# Data, log and backup files from a local SQL Server instance or a mounted volume.
+# Migration scripts (*.sql) ARE committed — do not ignore them.
+*.mdf
+*.ldf
+*.ndf
+*.bak
+mssql-data/
+
+# ---------- IDEs and editors ----------
+# IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# Eclipse / Spring Tool Suite
+.classpath
+.project
+.settings/
+.apt_generated/
+.factorypath
+.springBeans
+.sts4-cache/
+
+# NetBeans
+nbproject/private/
+nbbuild/
+nbdist/
+.nb-gradle/
+
+# VS Code (keep shared settings if the team agrees to commit them)
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+
+# ---------- Operating system files ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- Generated diagram images ----------
+# Phase 1 requires diagram SOURCE files (.puml / .mmd), not screenshots.
+# Remove these lines if the team decides to commit rendered images too.
+docs/design/**/*.png
+docs/design/**/*.svg
