@@ -48,4 +48,35 @@ Then open:
 
 ## Run with Docker
 
-Coming in the DevOps step 2 branch (`docker compose up`).
+Requirements: Docker Desktop (or Docker Engine with the compose plugin). No JDK or SQL Server needed.
+
+```powershell
+docker compose up --build
+```
+
+This starts three services:
+
+| Service | What it does |
+| --- | --- |
+| `db` | SQL Server 2022, data kept in the `mssql-data` volume, exposed on host port `14330` |
+| `db-init` | One-shot job: runs `db/init/*.sql` to create the `paylink` database and the `paylink_app` login, then exits |
+| `app` | PayLink, built from the `Dockerfile`, on http://localhost:8080 (Flyway migrates the schema on startup) |
+
+Passwords in `docker-compose.yml` are dev-only defaults. To change them, copy `.env.example` to `.env` (git-ignored).
+
+Useful commands:
+
+```powershell
+docker compose ps
+```
+```powershell
+docker compose logs -f app
+```
+```powershell
+docker compose down
+```
+```powershell
+docker compose down -v
+```
+
+`down -v` also deletes the database volume (fresh start).
