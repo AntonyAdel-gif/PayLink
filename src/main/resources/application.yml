@@ -38,3 +38,31 @@ management:
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+
+# Business rules from brief section 2.6 ("put them in configuration, not in code").
+# These are the defaults. Fee rules and limits are also stored in the fees and fraud tables
+# so an admin can change them without redeploying (FR-24); V12 seeds those tables from these values.
+paylink:
+  limits:
+    daily:
+      basic: 5000.00
+      verified: 30000.00
+    single-payment:
+      min: 5.00
+      max: 10000.00
+  fees:
+    electricity: { type: FIXED, amount: 2.50 }
+    water: { type: FIXED, amount: 2.50 }
+    mobile: { type: PERCENTAGE, percent: 1.5, minimum: 1.00 }
+    internet: { type: TIERED, threshold: 200.00, low-fee: 2.00, high-fee: 4.00 }
+  commission:
+    agent-percent-of-fee: 40
+  velocity:
+    max-payments: 5
+    window: 60s
+    block-duration: 10m
+  billers:
+    live-timeout: 10s
+    unknown-requery-delays: 1m, 5m, 15m
+  notifications:
+    max-attempts: 3

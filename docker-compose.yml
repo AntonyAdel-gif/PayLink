@@ -22,8 +22,16 @@ services:
       - "${DB_HOST_PORT:-14330}:1433"
     volumes:
       - mssql-data:/var/opt/mssql
+    # Healthy only when SQL Server accepts connections AND every database is ONLINE.
+    # "SELECT 1" alone was not enough: on a restart, the paylink database in the volume is still
+    # recovering for a moment, and db-init then failed with Msg 904.
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" -b -o /dev/null"]
+      test:
+        - CMD-SHELL
+        - >-
+          /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P "$$MSSQL_SA_PASSWORD" -b -o /dev/null
+          -Q "IF EXISTS (SELECT 1 FROM sys.databases WHERE state_desc <> 'ONLINE')
+          THROW 50000, 'A database is still starting', 1;"
       interval: 10s
       timeout: 5s
       retries: 10
@@ -39,12 +47,19 @@ services:
     volumes:
       - ./db/init:/db-init:ro
     entrypoint: ["/bin/bash", "-c"]
+    # Retried up to 5 times (5 s apart) as a second safety net. Both scripts are safe to run again.
+    # Keep the 02-create-app-login.sql command on ONE line: in a YAML ">" block, more-indented lines
+    # keep their line breaks, so a split line would make bash run "-v ..." as a separate command.
     command:
       - >
-        /opt/mssql-tools18/bin/sqlcmd -C -b -S db -U sa -i /db-init/01-create-database.sql &&
-        /opt/mssql-tools18/bin/sqlcmd -C -b -S db -U sa -i /db-init/02-create-app-login.sql
-        -v APP_DB_USER="${DB_USERNAME:-paylink_app}" APP_DB_PASSWORD="${DB_PASSWORD:-PayLink_Dev_App_2026!}" &&
-        echo "Database initialised"
+        for attempt in 1 2 3 4 5; do
+          /opt/mssql-tools18/bin/sqlcmd -C -b -S db -U sa -i /db-init/01-create-database.sql &&
+          /opt/mssql-tools18/bin/sqlcmd -C -b -S db -U sa -i /db-init/02-create-app-login.sql -v APP_DB_USER="${DB_USERNAME:-paylink_app}" APP_DB_PASSWORD="${DB_PASSWORD:-PayLink_Dev_App_2026!}" &&
+          echo "Database initialised" && exit 0;
+          echo "db-init attempt $$attempt failed, retrying in 5 s...";
+          sleep 5;
+        done;
+        echo "db-init failed after 5 attempts"; exit 1
     restart: "no"
 
   app:
