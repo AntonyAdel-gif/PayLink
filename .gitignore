@@ -46,7 +46,7 @@ mssql-data/
 *.iml
 *.iws
 *.ipr
-out/
+/out/
 
 # Eclipse / Spring Tool Suite
 .classpath
