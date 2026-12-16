@@ -40,8 +40,9 @@ springdoc:
     path: /swagger-ui.html
 
 # Business rules from brief section 2.6 ("put them in configuration, not in code").
-# These are the defaults. Fee rules and limits are also stored in the fees and fraud tables
-# so an admin can change them without redeploying (FR-24); V12 seeds those tables from these values.
+# These are the defaults. An admin can override them without redeploying (FR-24): a fee rule set for a
+# service is stored in fees.fee_rules and wins over paylink.fees for its category; limits are stored in
+# the fraud tables.
 paylink:
   limits:
     daily:
