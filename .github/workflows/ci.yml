@@ -2,11 +2,12 @@
 #
 # Runs on every push (any branch), on pull requests to main, and on tags (e.g. phase-1).
 #
-#   1. build-test  : compile, lint (Checkstyle), run tests, report coverage (JaCoCo), package the jar
-#   2. docker      : build the image and start the full stack with docker compose
-#                    (SQL Server + db-init + app), then check the app health endpoint
+#   1. build-test  : compile, lint (Checkstyle), run tests, report coverage (JaCoCo), package the jar;
+#                    then lint and test the mock billers (mock-billers/)
+#   2. docker      : build the images and start the full stack with docker compose
+#                    (SQL Server + db-init + app + mock billers), then check every health endpoint
 #
-# Phase 2 extends this: coverage gate (70% on domain logic), mock billers in compose,
+# Phase 2 extends this: coverage gate (70% on domain logic)
 # and deploying the stack locally from main (self-hosted runner).
 
 name: CI
@@ -59,6 +60,9 @@ jobs:
 
       - name: Test and coverage (JUnit + JaCoCo)
         run: ./mvnw $MAVEN_ARGS verify
+
+      - name: Mock billers - lint and test
+        run: ./mvnw $MAVEN_ARGS -f mock-billers/pom.xml verify
 
       - name: Coverage summary
         if: always()
@@ -114,21 +118,29 @@ jobs:
       - name: Build application image
         run: docker compose build app
 
-      - name: Start the stack (db, db-init, app)
+      - name: Build mock biller images
+        run: docker compose build electroco aquaco topupnet
+
+      - name: Start the stack (db, db-init, app, mock billers)
         run: docker compose up -d
 
-      - name: Wait for the app to be healthy
+      - name: Wait for the app and the mock billers to be healthy
         run: |
-          app=$(docker compose ps -q app)
-          for i in $(seq 1 60); do
-            status=$(docker inspect --format '{{.State.Health.Status}}' "$app" 2>/dev/null || echo starting)
-            echo "Attempt $i: app is $status"
-            if [ "$status" = "healthy" ]; then exit 0; fi
-            if [ "$status" = "unhealthy" ]; then break; fi
-            sleep 5
+          for service in app electroco aquaco topupnet; do
+            container=$(docker compose ps -q "$service")
+            healthy=no
+            for i in $(seq 1 60); do
+              status=$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || echo starting)
+              echo "Attempt $i: $service is $status"
+              if [ "$status" = "healthy" ]; then healthy=yes; break; fi
+              if [ "$status" = "unhealthy" ]; then break; fi
+              sleep 5
+            done
+            if [ "$healthy" != "yes" ]; then
+              echo "$service did not become healthy in time."
+              exit 1
+            fi
           done
-          echo "App did not become healthy in time."
-          exit 1
 
       - name: Smoke test the endpoints
         run: |
@@ -138,6 +150,17 @@ jobs:
           curl --fail --silent --show-error http://localhost:8080/api/v1/status
           echo
           curl --fail --silent --show-error --output /dev/null http://localhost:8080/v3/api-docs
+
+      - name: Smoke test the mock billers
+        run: |
+          curl --fail --silent --show-error http://localhost:8081/api/v1/bills/1234567890
+          echo
+          curl --fail --silent --show-error -H "Content-Type: text/xml" \
+            --data '<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:aq="http://aquaco.example/billing"><soap:Body><aq:GetBillRequest><aq:AccountNo>AQ-100200</aq:AccountNo></aq:GetBillRequest></soap:Body></soap:Envelope>' \
+            http://localhost:8082/soap/billing | tee aquaco.xml
+          grep -q '<aq:ResultCode>A000</aq:ResultCode>' aquaco.xml
+          curl --fail --silent --show-error http://localhost:8083/actuator/health
+          echo
 
       - name: Show container logs
         if: always()

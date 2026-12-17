@@ -4,9 +4,13 @@
 #   db-init  one-shot job: creates the paylink database and the app login, then exits
 #   app      PayLink Spring Boot app (Flyway migrates the schema on startup)
 #
-# Passwords below are DEV-ONLY defaults so a fresh clone starts with no setup.
+#   Mock billers (brief section 2.4), built from mock-billers/Dockerfile. See mock-billers/README.md.
+#   electroco  REST/JSON, fast, API v1 and signed v2      host port 8081
+#   aquaco     SOAP-style XML, 2-4 s per call              host port 8082
+#   topupnet   REST/JSON, result by callback to the app    host port 8083
+#
+# Passwords and secrets below are DEV-ONLY defaults so a fresh clone starts with no setup.
 # Override them in a .env file (copy .env.example); never put real passwords here.
-# Phase 2 adds the mock billers (ElectroCo, AquaCo, TopUpNet) as extra services.
 
 name: paylink
 
@@ -74,8 +78,58 @@ services:
       DB_NAME: paylink
       DB_USERNAME: ${DB_USERNAME:-paylink_app}
       DB_PASSWORD: ${DB_PASSWORD:-PayLink_Dev_App_2026!}
+      # Where the biller adapters find the mock billers (service names on the compose network).
+      # The app does not wait for them: a biller that is down must not stop PayLink (Resilience NFR).
+      ELECTROCO_BASE_URL: http://electroco:8080
+      ELECTROCO_V2_SECRET: ${ELECTROCO_V2_SECRET:-electroco-dev-secret}
+      AQUACO_BASE_URL: http://aquaco:8080
+      TOPUPNET_BASE_URL: http://topupnet:8080
+      TOPUPNET_CALLBACK_TOKEN: ${TOPUPNET_CALLBACK_TOKEN:-topupnet-dev-token}
     ports:
       - "${APP_HOST_PORT:-8080}:8080"
+    restart: unless-stopped
+
+  electroco:
+    build:
+      context: .
+      dockerfile: mock-billers/Dockerfile
+      args:
+        BILLER: electroco
+    image: paylink-mock-electroco:latest
+    environment:
+      ELECTROCO_V2_SECRET: ${ELECTROCO_V2_SECRET:-electroco-dev-secret}
+    ports:
+      - "${ELECTROCO_HOST_PORT:-8081}:8080"
+    restart: unless-stopped
+
+  aquaco:
+    build:
+      context: .
+      dockerfile: mock-billers/Dockerfile
+      args:
+        BILLER: aquaco
+    image: paylink-mock-aquaco:latest
+    environment:
+      AQUACO_MIN_DELAY_MS: ${AQUACO_MIN_DELAY_MS:-2000}
+      AQUACO_MAX_DELAY_MS: ${AQUACO_MAX_DELAY_MS:-4000}
+    ports:
+      - "${AQUACO_HOST_PORT:-8082}:8080"
+    restart: unless-stopped
+
+  topupnet:
+    build:
+      context: .
+      dockerfile: mock-billers/Dockerfile
+      args:
+        BILLER: topupnet
+    image: paylink-mock-topupnet:latest
+    environment:
+      TOPUPNET_CALLBACK_URL: ${TOPUPNET_CALLBACK_URL:-http://app:8080/api/v1/callbacks/topupnet}
+      # 2 minutes by default ("minutes later"); set e.g. 15000 in .env for a quicker demo.
+      TOPUPNET_CALLBACK_DELAY_MS: ${TOPUPNET_CALLBACK_DELAY_MS:-120000}
+      TOPUPNET_CALLBACK_TOKEN: ${TOPUPNET_CALLBACK_TOKEN:-topupnet-dev-token}
+    ports:
+      - "${TOPUPNET_HOST_PORT:-8083}:8080"
     restart: unless-stopped
 
 volumes:

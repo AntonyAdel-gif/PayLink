@@ -1,0 +1,8 @@
+# Build context rules for mock-billers/Dockerfile (BuildKit reads <Dockerfile>.dockerignore first).
+# Send only what the mock builds need: the Maven wrapper and the mock-billers folder.
+*
+!mvnw
+!.mvn/
+!mock-billers/
+mock-billers/**/target/
+mock-billers/**/*.md
