@@ -65,5 +65,6 @@ paylink:
   billers:
     live-timeout: 10s
     unknown-requery-delays: 1m, 5m, 15m
+    requery-poll-interval-ms: 15000   # how often the job looks for Unknown payments that are due
   notifications:
     max-attempts: 3
