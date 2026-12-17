@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.paylink.mock</groupId>
+        <artifactId>mock-billers</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>aquaco</artifactId>
+    <name>Mock biller - AquaCo</name>
+    <description>AquaCo water biller: SOAP-style XML over HTTP, slow (2-4 s), refuses overpayments</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.paylink.mock</groupId>
+            <artifactId>mock-common</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>aquaco</finalName>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

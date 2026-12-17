@@ -1,0 +1,34 @@
+# TopUpNet mock biller. Values can be changed with the environment variables shown.
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: mock-topupnet
+
+mock:
+  biller-code: TOPUPNET
+  zone: ${MOCK_ZONE:Africa/Cairo}
+
+topupnet:
+  # Where the final result is POSTed when a request does not give its own callbackUrl.
+  default-callback-url: ${TOPUPNET_CALLBACK_URL:http://app:8080/api/v1/callbacks/topupnet}
+  # Brief section 2.4: the result arrives "minutes later". 2 minutes here; shorten it for demos.
+  callback-delay-ms: ${TOPUPNET_CALLBACK_DELAY_MS:120000}
+  # If PayLink does not answer 2xx, TopUpNet tries again, this many times in all, this far apart.
+  callback-max-attempts: ${TOPUPNET_CALLBACK_MAX_ATTEMPTS:3}
+  callback-retry-delay-ms: ${TOPUPNET_CALLBACK_RETRY_DELAY_MS:10000}
+  # Gap between the first callback and the duplicate in duplicate mode (hard case 6).
+  duplicate-gap-ms: ${TOPUPNET_DUPLICATE_GAP_MS:2000}
+  # Sent in the X-TopUpNet-Token header of every callback, so PayLink can check it came from TopUpNet.
+  callback-token: ${TOPUPNET_CALLBACK_TOKEN:topupnet-dev-token}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true

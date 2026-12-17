@@ -65,13 +65,18 @@ When the `app` container is healthy, open:
 | http://localhost:8080/actuator/health | Health check, including the database |
 | http://localhost:8080/swagger-ui.html | OpenAPI documentation |
 
-The compose stack has three services:
+The compose stack has six services:
 
 | Service | What it does |
 | --- | --- |
 | `db` | SQL Server 2022. Data is kept in the `mssql-data` volume and exposed on host port `14330`, so it doesn't clash with a local SQL Server on 1433 |
 | `db-init` | One-shot job: runs `db/init/*.sql` to create the `paylink` database and the `paylink_app` login, then exits |
 | `app` | PayLink, built from the `Dockerfile` and served on port 8080. Flyway migrates the schema on startup |
+| `electroco` | Mock ElectroCo biller (REST/JSON, API v1 and signed v2), host port 8081 |
+| `aquaco` | Mock AquaCo biller (SOAP-style XML, 2-4 s per call), host port 8082 |
+| `topupnet` | Mock TopUpNet biller (asynchronous, calls back the app), host port 8083 |
+
+The mock billers, their test data and their failure switches are described in [`mock-billers/README.md`](mock-billers/README.md).
 
 The passwords in `docker-compose.yml` are dev-only defaults. To change them, copy `.env.example` to `.env`, which is git-ignored.
 
@@ -185,7 +190,7 @@ The coverage report is written to `target/site/jacoco/index.html`.
 
 **Phase 2 (due 18 December):**
 - [ ] Modules: Accounts and Wallet, Biller Catalog, Payment Processing, Biller Integration, Fees and Commissions, Notifications
-- [ ] Mock billers (ElectroCo, AquaCo, TopUpNet) in docker compose
+- [x] Mock billers (ElectroCo, AquaCo, TopUpNet) in docker compose
 - [ ] Tests for the 8 hard cases, and at least 70% coverage on domain logic enforced in CI
 - [ ] 5 design patterns, ADRs in `docs/adr/`, event-driven Notifications and Reconciliation
 - [ ] ElectroCo API v2 change request
