@@ -137,7 +137,8 @@ class AquaCoAdapterTest {
     @Test
     void answerWithADoctypeIsRefusedAndTreatedAsNoAnswer() {
         stub.xml(PATH, 200, "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]>"
-                + "<soap:Envelope xmlns:soap=\"" + AquaCoSoap.SOAP_NS + "\"><soap:Body>&e;</soap:Body></soap:Envelope>");
+                + "<soap:Envelope xmlns:soap=\"" + AquaCoSoap.SOAP_NS + "\">"
+                + "<soap:Body>&e;</soap:Body></soap:Envelope>");
 
         assertThat(adapter.pay(PAYMENT).outcome()).isEqualTo(BillerOutcome.TIMEOUT);
     }

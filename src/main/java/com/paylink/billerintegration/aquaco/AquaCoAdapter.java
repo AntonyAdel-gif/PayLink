@@ -69,7 +69,8 @@ public class AquaCoAdapter implements BillerGateway {
             throw BillInquiryException.billerUnavailable(CODE);
         }
         if (answer.fault()) {
-            LOG.warn("AquaCo inquiry for {} failed: {} {}", accountNo, answer.get(ERROR_CODE), answer.get("faultstring"));
+            LOG.warn("AquaCo inquiry for {} failed: {} {}", accountNo, answer.get(ERROR_CODE),
+                    answer.get("faultstring"));
             throw BillInquiryException.billerUnavailable(CODE);
         }
         String code = answer.get(RESULT_CODE);
