@@ -1,0 +1,28 @@
+# ElectroCo mock biller. Values can be changed with the environment variables shown.
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: mock-electroco
+
+mock:
+  biller-code: ELECTROCO
+  zone: ${MOCK_ZONE:Africa/Cairo}
+
+electroco:
+  v2:
+    # Shared secret for HMAC-SHA256 request signing (API v2). Dev-only default.
+    secret: ${ELECTROCO_V2_SECRET:electroco-dev-secret}
+    # A signed request older or newer than this many seconds is rejected.
+    max-clock-skew-seconds: ${ELECTROCO_V2_MAX_SKEW_SECONDS:300}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
