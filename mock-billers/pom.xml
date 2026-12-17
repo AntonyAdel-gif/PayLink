@@ -28,6 +28,7 @@
     <modules>
         <module>mock-common</module>
         <module>electroco</module>
+        <module>aquaco</module>
     </modules>
 
     <properties>
