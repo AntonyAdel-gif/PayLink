@@ -42,7 +42,7 @@ GO
 -- the customer's inputs for the biller, e.g. meterNumber (FR-7)
 CREATE TABLE payment.payment_fields (
     payment_id  UNIQUEIDENTIFIER NOT NULL CONSTRAINT fk_payment_fields_payment REFERENCES payment.payments (id),
-    field_name  VARCHAR(50)      NOT NULL,
+    field_name  NVARCHAR(50)     NOT NULL,
     field_value NVARCHAR(200)    NOT NULL,
     CONSTRAINT pk_payment_fields PRIMARY KEY (payment_id, field_name)
 );
