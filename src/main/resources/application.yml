@@ -63,8 +63,20 @@ paylink:
     window: 60s
     block-duration: 10m
   billers:
-    live-timeout: 10s
+    live-timeout: 10s                 # every biller call; slower = Unknown (each biller may set its own timeout)
+    max-concurrent-calls: 20          # bulkhead: open calls per biller, so one slow biller cannot block others
     unknown-requery-delays: 1m, 5m, 15m
     requery-poll-interval-ms: 15000   # how often the job looks for Unknown payments that are due
+    # Biller Integration adapters. In docker compose these point at the mock billers (mock-billers/).
+    electroco:
+      base-url: ${ELECTROCO_BASE_URL:http://localhost:8081}
+      api-version: ${ELECTROCO_API_VERSION:v1}      # v2 = Phase 2 change request (piasters, signed requests)
+      v2-secret: ${ELECTROCO_V2_SECRET:electroco-dev-secret}
+    aquaco:
+      base-url: ${AQUACO_BASE_URL:http://localhost:8082}
+    topupnet:
+      base-url: ${TOPUPNET_BASE_URL:http://localhost:8083}
+      callback-url: ${TOPUPNET_CALLBACK_URL:}       # empty = TopUpNet's own default (set in docker compose)
+      callback-token: ${TOPUPNET_CALLBACK_TOKEN:topupnet-dev-token}
   notifications:
     max-attempts: 3

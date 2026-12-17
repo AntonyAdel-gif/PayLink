@@ -81,6 +81,8 @@ services:
       # Where the biller adapters find the mock billers (service names on the compose network).
       # The app does not wait for them: a biller that is down must not stop PayLink (Resilience NFR).
       ELECTROCO_BASE_URL: http://electroco:8080
+      # v1 or v2: the ElectroCo change request is switched on here, with no code change.
+      ELECTROCO_API_VERSION: ${ELECTROCO_API_VERSION:-v1}
       ELECTROCO_V2_SECRET: ${ELECTROCO_V2_SECRET:-electroco-dev-secret}
       AQUACO_BASE_URL: http://aquaco:8080
       TOPUPNET_BASE_URL: http://topupnet:8080
