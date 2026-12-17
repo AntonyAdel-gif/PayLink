@@ -95,3 +95,7 @@ paylink:
       callback-token: ${TOPUPNET_CALLBACK_TOKEN:topupnet-dev-token}
   notifications:
     max-attempts: 3
+  outbox:
+    relay-interval-ms: 500       # how often OutboxRelay sends unsent payment events to RabbitMQ
+    batch-size: 100
+    confirm-timeout-ms: 5000     # no publisher confirm in time = the row stays unsent and is tried again
