@@ -20,6 +20,21 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+  # RabbitMQ (ADR-0002): payment events leave through the outbox; settlement matches come back in.
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:paylink}
+    password: ${RABBITMQ_PASSWORD:PayLink_Dev_Rabbit_2026!}
+    publisher-confirm-type: correlated   # the outbox relay marks a row sent only after RabbitMQ confirms it
+    publisher-returns: true
+    template:
+      mandatory: true                    # an event no queue accepts is reported back, not silently dropped
+    listener:
+      simple:
+        acknowledge-mode: auto           # ack after the listener returns; an exception means "deliver again"
+        default-requeue-rejected: true   # quorum queues dead-letter after 5 deliveries (EventTopology)
+
 server:
   port: ${SERVER_PORT:8080}
   shutdown: graceful

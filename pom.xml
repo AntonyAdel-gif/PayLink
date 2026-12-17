@@ -62,6 +62,12 @@
             <artifactId>flyway-sqlserver</artifactId>
         </dependency>
 
+        <!-- RabbitMQ: payment events leave through the transactional outbox (ADR-0002, Level 5) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-rabbitmq</artifactId>
+        </dependency>
+
         <!-- OpenAPI docs (/swagger-ui.html) -->
         <dependency>
             <groupId>org.springdoc</groupId>
