@@ -5,23 +5,24 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import com.paylink.common.domain.DomainException;
+import com.paylink.payment.domain.state.PaymentState;
 
 /**
  * A bill payment and its life cycle (brief section 2.5, FR-11).
  *
- * <p>Each public transition method checks that the move is allowed and records it in the history.
- * Today the check uses {@link PaymentStatus#canMoveTo}; the State pattern classes will replace it behind
- * these same methods, so the application services do not change.
+ * <p>Each public transition method asks the current {@link PaymentState} (State pattern) for the next state,
+ * so a move that is not drawn is refused, and records the change in the history.
  */
 public final class Payment {
 
-    public static final String ILLEGAL_TRANSITION = "PAYMENT_ILLEGAL_TRANSITION";
+    public static final String ILLEGAL_TRANSITION = PaymentState.ILLEGAL_TRANSITION;
 
     private final UUID id;
     private final PaymentOrder order;
-    private PaymentStatus status;
+    private PaymentState state;
     private String statusReason;
     private UUID holdId;
     private String billerReference;
@@ -38,7 +39,7 @@ public final class Payment {
             Instant createdAt, Instant updatedAt, List<StatusChange> history) {
         this.id = Objects.requireNonNull(id, "id");
         this.order = Objects.requireNonNull(order, "order");
-        this.status = Objects.requireNonNull(status, "status");
+        this.state = PaymentState.of(Objects.requireNonNull(status, "status"));
         this.statusReason = statusReason;
         this.holdId = holdId;
         this.billerReference = billerReference;
@@ -60,24 +61,24 @@ public final class Payment {
 
     /** Initiated -> Rejected: a fraud rule or a limit failed, or the wallet has too little money. */
     public void reject(String reason, Instant now) {
-        moveTo(PaymentStatus.REJECTED, requireReason(reason), now);
+        moveTo(() -> state.reject(), requireReason(reason), now);
     }
 
     /** Initiated -> FundsHeld: the wallet hold was placed. */
     public void holdFunds(UUID placedHoldId, Instant now) {
         Objects.requireNonNull(placedHoldId, "placedHoldId");
-        moveTo(PaymentStatus.FUNDS_HELD, "funds held", now);
+        moveTo(() -> state.holdFunds(), "funds held", now);
         this.holdId = placedHoldId;
     }
 
     /** FundsHeld -> SentToBiller. */
     public void sendToBiller(Instant now) {
-        moveTo(PaymentStatus.SENT_TO_BILLER, "sent to " + order.billerCode(), now);
+        moveTo(() -> state.sendToBiller(), "sent to " + order.billerCode(), now);
     }
 
     /** SentToBiller or Unknown -> Completed: the biller confirmed. */
     public void confirm(String confirmedBillerReference, String reason, Instant now) {
-        moveTo(PaymentStatus.COMPLETED, reason, now);
+        moveTo(() -> state.confirm(), reason, now);
         if (confirmedBillerReference != null) {
             this.billerReference = confirmedBillerReference;
         }
@@ -86,7 +87,7 @@ public final class Payment {
 
     /** SentToBiller or Unknown -> Failed: the biller refused. */
     public void refuse(String reason, Instant now) {
-        moveTo(PaymentStatus.FAILED, requireReason(reason), now);
+        moveTo(() -> state.refuse(), requireReason(reason), now);
         clearRequery();
     }
 
@@ -95,14 +96,14 @@ public final class Payment {
      * first at {@code firstRequeryAt}.
      */
     public void timeout(Instant now, Instant firstRequeryAt) {
-        moveTo(PaymentStatus.UNKNOWN, "no answer from " + order.billerCode() + " in time", now);
+        moveTo(() -> state.timeout(), "no answer from " + order.billerCode() + " in time", now);
         this.unknownSince = now;
         this.nextRequeryAt = firstRequeryAt;
     }
 
     /** Failed -> Refunded: the hold was released to the wallet. Unknown can never be refunded. */
     public void refund(Instant now) {
-        moveTo(PaymentStatus.REFUNDED, "held money returned to the wallet", now);
+        moveTo(() -> state.refund(), "held money returned to the wallet", now);
     }
 
     /** The biller gave a sync "accepted" answer; the final answer comes by callback. */
@@ -118,31 +119,35 @@ public final class Payment {
      * after the last one: the payment then waits for reconciliation and is never refunded automatically.
      */
     public void recordRequeryWithoutAnswer(Instant next, Instant now) {
-        if (status != PaymentStatus.UNKNOWN) {
-            throw illegal("re-query", status);
-        }
+        state = ask(() -> state.requery());
         requeryAttempts++;
         nextRequeryAt = next;
         updatedAt = now;
     }
 
-    private void moveTo(PaymentStatus target, String reason, Instant now) {
-        if (!status.canMoveTo(target)) {
-            throw illegal(target.name(), status);
-        }
-        history.add(new StatusChange(status, target, reason, now));
-        this.status = target;
+    /**
+     * {@code next} is evaluated by the caller, so a refused move throws before anything here changes. The
+     * state's message is prefixed with this payment's reference.
+     */
+    private void moveTo(Supplier<PaymentState> next, String reason, Instant now) {
+        PaymentState target = ask(next);
+        history.add(new StatusChange(state.status(), target.status(), reason, now));
+        this.state = target;
         this.statusReason = reason;
         this.updatedAt = now;
     }
 
-    private void clearRequery() {
-        this.nextRequeryAt = null;
+    private PaymentState ask(Supplier<PaymentState> next) {
+        try {
+            return next.get();
+        } catch (DomainException refused) {
+            throw new DomainException(refused.getCode(),
+                    "Payment " + order.reference() + ": " + refused.getMessage());
+        }
     }
 
-    private DomainException illegal(String target, PaymentStatus current) {
-        return new DomainException(ILLEGAL_TRANSITION,
-                "Payment " + order.reference() + " cannot move from " + current + " to " + target);
+    private void clearRequery() {
+        this.nextRequeryAt = null;
     }
 
     private static String requireReason(String reason) {
@@ -165,7 +170,7 @@ public final class Payment {
     }
 
     public PaymentStatus getStatus() {
-        return status;
+        return state.status();
     }
 
     /** The reason of the last state change, e.g. the rejection or failure reason. */
