@@ -22,11 +22,13 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mssqlserver.MSSQLServerContainer;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 import com.paylink.common.domain.Money;
+import com.paylink.notifications.port.out.NotificationSender;
 import com.paylink.payment.port.in.PayBillUseCase;
 import com.paylink.payment.port.in.dto.PayBillCommand;
 import com.paylink.payment.port.in.dto.PaymentResult;
@@ -79,6 +81,10 @@ abstract class HardCaseTestBase {
     @Autowired
     JdbcTemplate jdbc;
 
+    /** The mock SMS provider, wrapped so a test can make it fail (hard case 5); reset after every test. */
+    @MockitoSpyBean(name = "mockSmsSender")
+    NotificationSender sms;
+
     @DynamicPropertySource
     static void containers(DynamicPropertyRegistry registry) {
         startOnce();
@@ -90,6 +96,7 @@ abstract class HardCaseTestBase {
         registry.add("spring.rabbitmq.username", RABBITMQ::getAdminUsername);
         registry.add("spring.rabbitmq.password", RABBITMQ::getAdminPassword);
         registry.add("paylink.outbox.relay-interval-ms", () -> "200");
+        registry.add("paylink.notifications.retry-interval-ms", () -> "200");
     }
 
     private static synchronized void startOnce() {
