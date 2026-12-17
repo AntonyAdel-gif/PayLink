@@ -78,3 +78,6 @@ desktop.ini
 # Remove these lines if the team decides to commit rendered images too.
 docs/design/**/*.png
 docs/design/**/*.svg
+
+# ---------- Settlement files (reconciliation input, fetched from the mock billers) ----------
+settlement-files/*.csv

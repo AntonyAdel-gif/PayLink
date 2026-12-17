@@ -113,6 +113,10 @@ services:
       AQUACO_BASE_URL: http://aquaco:8080
       TOPUPNET_BASE_URL: http://topupnet:8080
       TOPUPNET_CALLBACK_TOKEN: ${TOPUPNET_CALLBACK_TOKEN:-topupnet-dev-token}
+      # Reconciliation reads the billers' settlement files (<biller>-<yyyy-MM-dd>.csv) from this folder.
+      SETTLEMENT_DIR: /settlement-files
+    volumes:
+      - ./settlement-files:/settlement-files:ro
     ports:
       - "${APP_HOST_PORT:-8080}:8080"
     restart: unless-stopped

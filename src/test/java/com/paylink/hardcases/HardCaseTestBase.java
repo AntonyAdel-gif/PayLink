@@ -1,5 +1,11 @@
 package com.paylink.hardcases;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +17,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,7 +58,9 @@ import com.paylink.wallet.port.in.dto.TopUpSource;
  * the real transactions, row locks and unique keys. Skipped when Docker is not available.
  *
  * <p>The containers start once and are shared by every hard-case test class (Testcontainers removes them when the
- * JVM ends). Only the biller is replaced, by {@link FakeBiller}, so a test decides what the biller answers.
+ * JVM ends). Only the biller is replaced, by {@link FakeBiller}, so a test decides what the biller answers. A test
+ * that needs a real Biller Integration adapter (its HTTP call, timeout and error codes) forwards the fake to it;
+ * the ElectroCo and AquaCo adapters then call {@link #BILLER_HTTP} instead of the mock billers.
  */
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
@@ -65,6 +74,9 @@ abstract class HardCaseTestBase {
             "mcr.microsoft.com/mssql/server:2022-latest").acceptLicense();
     static final RabbitMQContainer RABBITMQ = new RabbitMQContainer("rabbitmq:4-management");
     static final FakeBiller BILLER = new FakeBiller();
+    static final StubBillerHttp BILLER_HTTP = new StubBillerHttp();
+    static final Path SETTLEMENT_FILES = newFolder("paylink-settlement-files");
+    static final Duration WAIT = Duration.ofSeconds(30);
 
     @Autowired
     PayBillUseCase payBill;
@@ -97,6 +109,9 @@ abstract class HardCaseTestBase {
         registry.add("spring.rabbitmq.password", RABBITMQ::getAdminPassword);
         registry.add("paylink.outbox.relay-interval-ms", () -> "200");
         registry.add("paylink.notifications.retry-interval-ms", () -> "200");
+        registry.add("paylink.billers.electroco.base-url", BILLER_HTTP::baseUrl);
+        registry.add("paylink.billers.aquaco.base-url", BILLER_HTTP::baseUrl);
+        registry.add("paylink.reconciliation.settlement-dir", SETTLEMENT_FILES::toString);
     }
 
     private static synchronized void startOnce() {
@@ -111,6 +126,8 @@ abstract class HardCaseTestBase {
     @BeforeEach
     void resetBiller() {
         BILLER.answer = BillerResult.paid("ELC-OK");
+        BILLER.forward = null;
+        BILLER_HTTP.reset();
     }
 
     /** A new customer whose wallet holds {@code amount}; a fresh one per test, so tests never share money. */
@@ -127,8 +144,47 @@ abstract class HardCaseTestBase {
                 Money.egp(amount)), idempotencyKey);
     }
 
+    PaymentResult pay(AccountView payer, UUID serviceId, Map<String, String> fields, String amount,
+            String idempotencyKey) {
+        return payBill.pay(new PayBillCommand(payer.userId(), serviceId, fields, Money.egp(amount)), idempotencyKey);
+    }
+
     Money available(AccountView account) {
         return balances.getBalance(account.walletId()).available();
+    }
+
+    Money held(AccountView account) {
+        return balances.getBalance(account.walletId()).held();
+    }
+
+    String paymentStatus(String reference) {
+        return jdbc.queryForObject("select status from payment.payments where reference = ?", String.class,
+                reference);
+    }
+
+    /** The payment's SMS texts, oldest first, once Notifications has created {@code count} of them (via RabbitMQ). */
+    List<String> smsBodies(String reference, int count) {
+        String sql = "select body from notify.notifications where payment_reference = ? and channel = 'SMS'"
+                + " order by created_at";
+        eventually(() -> jdbc.queryForList(sql, String.class, reference).size() >= count);
+        return jdbc.queryForList(sql, String.class, reference);
+    }
+
+    /** Waits for something another thread or module does (RabbitMQ consumers, scheduled jobs). */
+    static void eventually(Supplier<Boolean> condition) {
+        Instant deadline = Instant.now().plus(WAIT);
+        while (Instant.now().isBefore(deadline)) {
+            if (Boolean.TRUE.equals(condition.get())) {
+                return;
+            }
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        throw new AssertionError("condition not met within " + WAIT.toSeconds() + " s");
     }
 
     int paymentsOf(AccountView payer) {
@@ -162,6 +218,14 @@ abstract class HardCaseTestBase {
         }
     }
 
+    private static Path newFolder(String prefix) {
+        try {
+            return Files.createTempDirectory(prefix);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
+
     /** Replaces Biller Integration's adapters for these tests. */
     @TestConfiguration
     static class FakeBillerConfig {
@@ -173,10 +237,14 @@ abstract class HardCaseTestBase {
         }
     }
 
-    /** Answers what the test sets, after a short delay like a real biller. */
+    /**
+     * Answers what the test sets, after a short delay like a real biller; or, when {@code forward} is set, lets a
+     * real Biller Integration adapter answer.
+     */
     static final class FakeBiller implements BillerGateway {
 
         volatile BillerResult answer = BillerResult.paid("ELC-OK");
+        volatile BillerGateway forward;
 
         @Override
         public String billerCode() {
@@ -190,6 +258,10 @@ abstract class HardCaseTestBase {
 
         @Override
         public BillerResult pay(BillerPaymentRequest request) {
+            BillerGateway real = forward;
+            if (real != null) {
+                return real.pay(request);
+            }
             try {
                 Thread.sleep(100);
             } catch (InterruptedException ex) {
@@ -200,7 +272,8 @@ abstract class HardCaseTestBase {
 
         @Override
         public BillerResult queryStatus(String paymentReference) {
-            return BillerResult.timeout();
+            BillerGateway real = forward;
+            return real != null ? real.queryStatus(paymentReference) : BillerResult.timeout();
         }
     }
 }

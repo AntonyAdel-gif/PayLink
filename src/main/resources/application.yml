@@ -98,6 +98,11 @@ paylink:
     retry-interval-ms: 30000     # how often NotificationRetryJob tries failed messages again
     sms:
       down: ${NOTIFICATIONS_SMS_DOWN:false}   # true = the mock SMS provider fails every send (hard case 5 demo)
+  reconciliation:
+    settlement-dir: ${SETTLEMENT_DIR:settlement-files}   # billers' files, named <biller>-<yyyy-MM-dd>.csv
+    zone: Africa/Cairo                                  # the local day a payment and a settlement file belong to
+    billers: ELECTROCO, AQUACO, TOPUPNET                # reconciled by the nightly run
+    nightly-cron: "0 30 2 * * *"                        # 02:30 every night, for the day before
   outbox:
     relay-interval-ms: 500       # how often OutboxRelay sends unsent payment events to RabbitMQ
     batch-size: 100

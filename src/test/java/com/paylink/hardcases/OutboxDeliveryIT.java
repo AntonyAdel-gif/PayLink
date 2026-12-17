@@ -42,12 +42,10 @@ class OutboxDeliveryIT extends HardCaseTestBase {
 
         waitUntil(() -> jdbc.queryForObject("select count(*) from payment.outbox_events where sent_at is not null"
                 + " and payload like ?", Integer.class, "%" + paid.reference() + "%") == 1);
-        // the reconciliation queue receives payment.completed; read until this payment's event turns up
-        waitUntil(() -> {
-            Message message = rabbit.receive(EventTopology.RECONCILIATION_QUEUE, 1000);
-            return message != null && new String(message.getBody(), StandardCharsets.UTF_8)
-                    .contains("\"paymentReference\":\"" + paid.reference() + "\"");
-        });
+        // payment.completed reaches the reconciliation queue, and Reconciliation's listener records it
+        waitUntil(() -> "COMPLETED".equals(jdbc.query(
+                "select status from recon.payment_outcomes where payment_reference = ?",
+                rs -> rs.next() ? rs.getString(1) : null, paid.reference())));
     }
 
     @Test
