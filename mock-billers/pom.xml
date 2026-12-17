@@ -29,6 +29,7 @@
         <module>mock-common</module>
         <module>electroco</module>
         <module>aquaco</module>
+        <module>topupnet</module>
     </modules>
 
     <properties>
