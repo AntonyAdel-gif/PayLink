@@ -5,7 +5,7 @@
 #   1. build-test  : compile, lint (Checkstyle), run tests, report coverage (JaCoCo), package the jar;
 #                    then lint and test the mock billers (mock-billers/)
 #   2. docker      : build the images and start the full stack with docker compose
-#                    (SQL Server + db-init + app + mock billers), then check every health endpoint
+#                    (SQL Server + db-init + RabbitMQ + app + mock billers), then check every health endpoint
 #
 # Phase 2 extends this: coverage gate (70% on domain logic)
 # and deploying the stack locally from main (self-hosted runner).
@@ -121,12 +121,12 @@ jobs:
       - name: Build mock biller images
         run: docker compose build electroco aquaco topupnet
 
-      - name: Start the stack (db, db-init, app, mock billers)
+      - name: Start the stack (db, db-init, rabbitmq, app, mock billers)
         run: docker compose up -d
 
-      - name: Wait for the app and the mock billers to be healthy
+      - name: Wait for RabbitMQ, the app and the mock billers to be healthy
         run: |
-          for service in app electroco aquaco topupnet; do
+          for service in rabbitmq app electroco aquaco topupnet; do
             container=$(docker compose ps -q "$service")
             healthy=no
             for i in $(seq 1 60); do

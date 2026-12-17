@@ -2,6 +2,7 @@
 #
 #   db       SQL Server 2022 (data kept in the "mssql-data" volume)
 #   db-init  one-shot job: creates the paylink database and the app login, then exits
+#   rabbitmq RabbitMQ broker for payment events (ADR-0002); management UI on host port 15672
 #   app      PayLink Spring Boot app (Flyway migrates the schema on startup)
 #
 #   Mock billers (brief section 2.4), built from mock-billers/Dockerfile. See mock-billers/README.md.
@@ -66,18 +67,43 @@ services:
         echo "db-init failed after 5 attempts"; exit 1
     restart: "no"
 
+  rabbitmq:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USERNAME:-paylink}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-PayLink_Dev_Rabbit_2026!}
+    ports:
+      - "${RABBITMQ_HOST_PORT:-5672}:5672"
+      - "${RABBITMQ_UI_HOST_PORT:-15672}:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
   app:
     build: .
     image: paylink-app:latest
     depends_on:
       db-init:
         condition: service_completed_successfully
+      # Started first so events flow at once. If RabbitMQ goes down later, payments go on: events wait in the
+      # outbox table and are sent when it is back.
+      rabbitmq:
+        condition: service_healthy
     environment:
       DB_HOST: db
       DB_PORT: 1433
       DB_NAME: paylink
       DB_USERNAME: ${DB_USERNAME:-paylink_app}
       DB_PASSWORD: ${DB_PASSWORD:-PayLink_Dev_App_2026!}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USERNAME: ${RABBITMQ_USERNAME:-paylink}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-PayLink_Dev_Rabbit_2026!}
       # Where the biller adapters find the mock billers (service names on the compose network).
       # The app does not wait for them: a biller that is down must not stop PayLink (Resilience NFR).
       ELECTROCO_BASE_URL: http://electroco:8080
@@ -136,3 +162,4 @@ services:
 
 volumes:
   mssql-data:
+  rabbitmq-data:
