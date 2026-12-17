@@ -22,7 +22,6 @@ import com.paylink.fraud.port.in.dto.FraudCheckRequest;
 import com.paylink.fraud.port.in.dto.FraudDecision;
 import com.paylink.fraud.port.in.dto.LimitsView;
 import com.paylink.fraud.port.in.dto.UpdateLimitsCommand;
-import com.paylink.fraud.port.out.LimitDefaults;
 import com.paylink.fraud.port.out.LimitsRepository;
 import com.paylink.wallet.port.in.BlockAccountUseCase;
 
