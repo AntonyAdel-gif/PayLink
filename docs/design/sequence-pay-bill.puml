@@ -1,171 +1,141 @@
 @startuml PayLink_Sequence_Pay_A_Bill
-title PayLink - Sequence Diagram: Pay a Bill (example: Sara pays ElectroCo)
+title PayLink - Sequence Diagram: Pay a Bill (Sara pays ElectroCo) - Phase 2, matches the code
 skinparam shadowing false
 skinparam sequenceMessageAlign left
 autonumber
 
 actor "Customer\n(Sara)" as C
-participant "Mobile App" as App
-participant "PaymentController\n(REST API)" as API
-participant "PaymentService" as PS
-participant "FeeCalculator" as FC
-participant "FraudChain" as FR
-participant "WalletService" as WS
-participant "Payment\n(state)" as P
-participant "BillerAdapterFactory" as F
-participant "ElectroCoAdapter" as A
+participant "PaymentController\n(adapter/in/web)" as API
+participant "PaymentService\n(application)" as PS
+participant "catalog\nGetServiceDetailsUseCase" as CAT
+participant "BillerAdapterFactory\n(BillerGatewayProvider)" as F
+participant "PaymentInitiation\n(TX-1)" as INIT
+participant "fraud\nCheckFraudUseCase" as FR
+participant "fees\nCalculateFeeUseCase" as FEE
+participant "wallet\nHoldFundsUseCase" as WAL
+participant "Payment\n(domain, State)" as P
+participant "PaymentRepository\n(port/out)" as REPO
+participant "ElectroCoAdapter\n(BillerGateway)" as A
 participant "ElectroCo\n(mock biller)" as B
-participant "PaymentEventPublisher" as EP
-participant "NotificationService" as NS
-participant "SMS / Push\nProvider" as SMS
-database "Database\n(ledger, payment,\naudit log)" as DB
+participant "PaymentCompletionService\n(TX-2)" as COMP
+participant "OutboxPaymentEventPublisher\n(PaymentEventPublisher)" as OUT
+database "SQL Server\n(schemas payment,\nwallet, audit)" as DB
+participant "OutboxRelay\n(every 500 ms)" as RELAY
+queue "RabbitMQ\npaylink.events" as MQ
+participant "Notifications\nPaymentEventListener" as NS
 
-note over C, App
-  Agent variant (US-17): an agent pays for a customer who
-  gives cash. The agent logs in instead of the customer;
-  the hold, the charge and the commission all use the
-  agent's wallet. The customer needs no account.
-end note
-
-== Step 1: Login ==
-C -> App : open app and log in
-App -> API : authenticate
-API --> App : session for Sara (Basic level)
-
-== Steps 2 and 3: Bill inquiry, fee and total ==
-C -> App : enter meter number
-App -> API : POST /billers/{id}/inquiry\n{meterNumber}
-API -> PS : inquire(serviceId, meterNumber)
-PS -> F : forBiller(ElectroCo)
+== Bill inquiry, fee and total (FR-8) ==
+C -> API : POST /api/v1/services/{serviceId}/inquiry\n{meterNumber: 1234567890}
+API -> PS : inquire(command)
+PS -> CAT : getService(serviceId)
+PS -> F : forBiller("ELECTROCO")
 F --> PS : ElectroCoAdapter
-PS -> A : inquire(meterNumber)
-A -> B : GET bill (REST/JSON)
-alt meter number exists
-  B --> A : amountDue = 350.00 EGP
-  A --> PS : BillInfo(350.00)
-  PS -> FC : calculateFee(service, 350.00, today)
-  FC --> PS : 2.50 EGP (fixed fee, no promotion)
-  PS --> API : Quote(amount 350.00, fee 2.50, total 352.50)
-  API --> App : 200 OK with Quote
-  App --> C : show 350.00 + 2.50 = 352.50 EGP
-else meter number not found
-  B --> A : not found
-  A --> PS : error
-  PS --> API : bill not found (no payment created)
-  API --> App : 404 with clear message
-end
+PS -> A : inquire(BillInquiryRequest)
+A -> B : GET /api/v1/bills/1234567890 (v1)\nor signed GET /api/v2/bills?meter_id=... (v2)
+B --> A : amount due 350.00
+A --> PS : BillInfo(350.00)
+PS -> FEE : calculateFee(service, 350.00, today)
+FEE --> PS : 2.50 (FixedFee, no promotion)
+PS --> API : QuoteView(350.00 + 2.50 = 352.50)
+API --> C : 200 OK
 
-== Confirm and create the payment ==
-C -> App : confirm payment
-App -> API : POST /payments\nIdempotency-Key: K1
-API -> PS : pay(request, K1)
-PS -> DB : find payment by idempotency key K1
-alt K1 already used (duplicate request, hard case 1)
-  DB --> PS : existing payment
-  PS --> API : original result (no new payment, no new charge)
-  API --> App : 200 OK with original result
+== Pay (FR-9, FR-10): idempotency first ==
+C -> API : POST /api/v1/payments\nX-User-Id, Idempotency-Key: K1\n{serviceId, fields, amount 350.00}
+API -> PS : pay(command, K1)
+PS -> REPO : findByPayerAndIdempotencyKey(payer, K1)
+alt K1 already used (hard case 1)
+  REPO --> PS : existing payment
+  PS --> API : original result, no new payment, no new charge
 else new key
-  DB --> PS : not found
-  PS -> P : create(reference PL-xxxx, 352.50)
-  P -> DB : save payment, status = Initiated\n+ PaymentEvent
+  PS -> CAT : getService(serviceId) (must be active)
+  PS -> F : forBiller(billerCode)
 
-  == Step 4: Fraud checks ==
-  PS -> FR : evaluate(customer, 350.00, now)
-  note right of FR
-    Chain in order: blocked account,
-    amount limits, daily limit, velocity
-  end note
-  alt a rule fails
-    FR --> PS : FraudResult(passed = false, reason)
-    PS -> P : reject(reason)
-    P -> DB : status = Rejected + PaymentEvent
-    PS --> API : Rejected with reason
-    API --> App : 200 OK, status Rejected + reason
-    App --> C : show clear reason
-  else all rules pass
-    FR --> PS : FraudResult(passed = true)
-
-    == Step 5: Hold the money ==
-    PS -> WS : placeHold(wallet, payment, 352.50)
-    note right of WS
-      One database transaction with a lock
-      on the wallet row, so two payments
-      at the same moment cannot both succeed
-      (hard case 4).
-    end note
-    WS -> DB : lock wallet, available balance =\nsum of its ledger entries
-    alt available balance < 352.50
-      WS --> PS : insufficient funds
-      PS -> P : reject("insufficient funds")
-      P -> DB : status = Rejected + PaymentEvent
-      PS --> API : Rejected
-      API --> App : status Rejected + reason
-    else enough funds
-      WS -> DB : ledger: HOLD -352.50 (one new entry)\n+ Hold(ACTIVE, 352.50) + audit record
-      WS --> PS : Hold created
-      PS -> P : holdFunds()
-      P -> DB : status = FundsHeld + PaymentEvent
-
-      == Step 6: Call the biller ==
-      PS -> P : sendToBiller()
-      P -> DB : status = SentToBiller + PaymentEvent
-      PS -> A : pay(payment) with unique reference
-      A -> B : POST payment (10-second timeout)
-
-      alt Step 7a: biller confirms in time
-        B --> A : paid
-        A --> PS : BillerResult(PAID)
-        PS -> WS : captureHold(hold)
-        WS -> DB : Hold -> CAPTURED (the HOLD entry is the\nfinal charge, no extra debit)\nledger: +2.50 FEE_INCOME (PayLink fee wallet)\n+ audit records
-        opt agent variant: the payer is an agent (US-17)
-          PS -> WS : pay agent commission (40% of 2.50 = 1.00 EGP)
-          WS -> DB : ledger: -1.00 COMMISSION_PAID (PayLink fee wallet)\n+1.00 COMMISSION (agent wallet)\n+ audit records
-        end
-        PS -> P : confirm()
-        P -> DB : status = Completed + PaymentEvent
-        PS -> EP : publish(PaymentEvent: Completed)
-        PS --> API : Completed
-        API --> App : 200 OK, status Completed
-        App --> C : show success
-
-        == Step 8: Receipt ==
-        EP -> NS : onPaymentEvent(Completed)
-        NS -> SMS : send SMS and push message
-        note right of NS
-          If the provider is down, the payment
-          stays Completed. The message is retried
-          3 times, then marked undelivered
-          (hard case 5).
-        end note
-        SMS --> C : SMS and push notification
-
-      else Step 7b: biller refuses
-        B --> A : refused (error code)
-        A --> PS : BillerResult(REFUSED, code)
-        PS -> P : refuse(reason)
-        P -> DB : status = Failed + PaymentEvent
-        ref over PS, WS, NS
-          Release the hold, mark Refunded and notify
-          (see sequence-refund-failed.puml)
-        end ref
-        PS --> API : Failed, hold released
-        API --> App : status Failed + clear reason
-
-      else Step 7c: no answer within 10 seconds (hard case 2)
-        PS -> P : timeout()
-        P -> DB : status = Unknown + PaymentEvent\n(money stays held)
-        PS -> PS : schedule RetryCommand\n(re-query after 1, 5 and 15 minutes)
-        PS --> API : Unknown ("being processed")
-        API --> App : status Unknown
-        App --> C : "Your payment is being processed"
-        note over PS, B
-          Later, a re-query or callback turns Unknown into
-          Completed or Failed. The settlement file can only turn it into Completed.
-          Unknown is never refunded automatically.
-        end note
+  group TX-1: one SQL Server transaction (PaymentInitiation.start)
+    PS -> INIT : start(command, K1, service)
+    INIT -> FEE : calculateFee -> 2.50
+    INIT -> REPO : paidToday, attempts in the last 60 s
+    INIT -> P : initiate(order)  -> Initiated
+    INIT -> REPO : insert(payment)
+    INIT -> INIT : service min / max amount (catalog, checked first)
+    INIT -> FR : check(userId, verified, blocked, amount,\npaidToday, paymentsInWindow, now)
+    alt a limit or fraud rule fails (FR-18, FR-19)
+      FR --> INIT : rejected + reason (velocity also blocks the account)
+    else all rules pass
+      INIT -> WAL : hold(wallet, PL-..., 352.50)
+      WAL -> DB : lock wallet row (pessimistic write)\navailable = sum(ledger entries)
+      alt available < 352.50 (hard case 4)
+        WAL --> INIT : not placed: insufficient funds
+      else enough funds
+        WAL -> DB : INSERT holds (ACTIVE) + ledger HOLD -352.50\n+ audit record
+        WAL --> INIT : HoldResult(holdId)
+        INIT -> P : holdFunds(holdId) -> FundsHeld
+        INIT -> P : sendToBiller() -> SentToBiller
       end
     end
+    opt rejected (any reason above)
+      INIT -> P : reject(reason) -> Rejected
+      INIT -> OUT : publish(PaymentRejectedEvent)
+      OUT -> DB : INSERT payment.outbox_events
+    end
+    INIT -> REPO : save(payment + status history)
   end
+  note over INIT, DB : COMMIT. The wallet lock is released BEFORE the biller is called.
+
+  opt payment is SentToBiller
+    PS -> A : pay(BillerPaymentRequest(PL-..., meter, 350.00))
+    A -> B : POST payment (timeout 10 s, bulkhead 20 calls)
+    alt paid in time
+      B --> A : PAID / SETTLED + receipt
+      A --> PS : BillerResult(PAID)
+    else refused (see sequence-refund-failed)
+      B --> A : REFUSED / DECLINED + code
+      A --> PS : BillerResult(REFUSED, reason)
+    else no answer in 10 s (hard case 2)
+      A --> PS : BillerResult(TIMEOUT)
+    end
+
+    group TX-2: PaymentCompletionService.applyPaymentAnswer
+      PS -> COMP : applyPaymentAnswer(PL-..., result)
+      COMP -> REPO : lock payment row
+      alt PAID
+        COMP -> WAL : captureHold (HOLD entry becomes the charge)\n+ FEE_INCOME 2.50 to the SYSTEM wallet
+        opt agent payment (FR-17)
+          COMP -> WAL : payCommission (40% of fee = 1.00)
+        end
+        COMP -> P : confirm(receipt) -> Completed
+        COMP -> OUT : publish(PaymentCompletedEvent)
+      else REFUSED
+        COMP -> P : refuse(reason) -> Failed
+        COMP -> WAL : releaseHold -> HOLD_RELEASE +352.50
+        COMP -> P : refund() -> Refunded
+        COMP -> OUT : publish(PaymentFailedEvent, PaymentRefundedEvent)
+      else TIMEOUT
+        COMP -> P : timeout(now, now + 1 min) -> Unknown (money stays held)
+        COMP -> OUT : publish(PaymentUnknownEvent)
+      end
+      OUT -> DB : INSERT payment.outbox_events (same transaction)
+      COMP -> REPO : save(payment)
+    end
+  end
+  PS --> API : PaymentResult(reference, status)
+  API --> C : 200 OK (Completed / Rejected / Failed+Refunded /\nUnknown "being processed")
 end
 
+== Asynchronous: receipt (Step 8, FR-22) ==
+RELAY -> DB : SELECT unsent outbox rows (batch 100)
+RELAY -> MQ : publish payment.completed (publisher confirm)
+RELAY -> DB : mark sent
+MQ -> NS : queue notifications.payment-events
+NS -> NS : skip if eventId already processed;\nrender template; send SMS + push
+note right of NS
+  SMS provider down (hard case 5): the payment is
+  already Completed; NotificationRetryJob retries,
+  after 3 attempts the message is UNDELIVERED.
+end note
+
+note over A, B
+  Unknown payments: UnknownPaymentRequeryJob calls queryStatus()
+  after 1, 5 and 15 minutes (TX-2 again). Unknown is never refunded
+  automatically; the settlement file can only turn it into Completed.
+end note
 @enduml

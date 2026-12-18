@@ -1,123 +1,183 @@
 @startuml PayLink_Class_Notifications_Reconciliation
-title PayLink - Class Diagram 5/5: Notifications and Reconciliation
+title PayLink - Class Diagram 5/5: Notifications and Reconciliation (event-driven through RabbitMQ)
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 hide empty members
 
-enum NotificationChannel {
-  SMS
-  PUSH
+' ---------------- Integration events (com.paylink.common.events) ----------------
+package "common.events (JSON contract on RabbitMQ)" {
+  interface IntegrationEvent {
+    + eventId() : UUID
+    + occurredAt() : Instant
+    + schemaVersion() : int
+  }
+  interface PaymentIntegrationEvent <<sealed>> {
+    + paymentReference() : String
+    + payerUserId() : UUID
+    + billerCode() : String
+    + amount() : Money
+    + routingKey() : String
+  }
+  class PaymentCompletedEvent <<record>>
+  class PaymentFailedEvent <<record>>
+  class PaymentRefundedEvent <<record>>
+  class PaymentRejectedEvent <<record>>
+  class PaymentUnknownEvent <<record>>
+  class SettlementMatchedEvent <<record>>
 }
 
-enum NotificationStatus {
-  PENDING
-  SENT
-  UNDELIVERED
-}
-
-' ---------------- Notifications (Observer) ----------------
-package "Notifications" {
-  interface PaymentObserver {
-    + onPaymentEvent(event : PaymentEvent)
+' ---------------- Notifications (com.paylink.notifications, schema notify) ----------------
+package "notifications" {
+  enum NotificationChannel {
+    SMS
+    PUSH
   }
-
-  class PaymentEventPublisher {
-    + subscribe(o : PaymentObserver)
-    + publish(event : PaymentEvent)
+  enum NotificationStatus {
+    PENDING
+    SENT
+    UNDELIVERED
   }
-
-  class NotificationService {
-    + send(message : Notification)
-    + retryFailed()
-  }
-
   class Notification {
     - id : UUID
+    - userId : UUID
+    - paymentReference : String
     - channel : NotificationChannel
     - recipient : String
     - body : String
     - status : NotificationStatus
     - attempts : int
-    - lastAttemptAt : DateTime
+    + recordSent(now)
+    + recordFailure(error, now, maxAttempts)
   }
-
-  class NotificationTemplate {
-    - code : String
-    - channel : NotificationChannel
-    - text : String
+  class NotificationTemplate <<record>> {
+    code : String
+    channel : NotificationChannel
+    text : String
+    + render(values) : String
   }
+  class PaymentMessage <<record>> {
+    + {static} of(event) : PaymentMessage
+  }
+  interface HandlePaymentEventUseCase <<port/in>>
+  interface RetryFailedNotificationsUseCase <<port/in>>
+  interface NotificationSender <<port/out>> {
+    + channel() : NotificationChannel
+    + send(recipient : String, body : String)
+  }
+  interface NotificationRepository <<port/out>>
+  interface "ProcessedEventRepository" as NotifProcessed <<port/out>>
+  class NotificationService <<application>>
+  class PaymentEventListener <<adapter/in, @RabbitListener>>
+  class NotificationRetryJob <<adapter/in, scheduler>>
+  class MockSmsSender <<adapter/out>>
+  class MockPushSender <<adapter/out>>
 }
 
-' ---------------- Reconciliation ----------------
-package "Reconciliation" {
-  class SettlementFile {
-    - id : UUID
-    - fileDate : Date
-    - receivedAt : DateTime
+' ---------------- Reconciliation (com.paylink.reconciliation, schema recon) ----------------
+package "reconciliation" {
+  enum OutcomeStatus {
+    UNKNOWN
+    FAILED
+    REFUNDED
+    COMPLETED
   }
-
-  class SettlementRecord {
-    - billerReference : String
-    - paymentReference : String
-    - amount : Decimal
+  enum DifferenceType {
+    MISSING_IN_PAYLINK
+    MISSING_IN_FILE
+    STATUS_MISMATCH
+    AMOUNT_MISMATCH
   }
-
-  class ReconciliationReport {
-    - id : UUID
-    - runDate : Date
-    - totalMatched : int
-    - totalDifferences : int
+  class PaymentOutcome <<record, read model>> {
+    paymentReference : String
+    billerCode : String
+    amount : Money
+    status : OutcomeStatus
+    paymentDate : LocalDate
+    + advanceTo(next) : PaymentOutcome
   }
-
-  class ReconciliationDifference {
-    - paymentReference : String
-    - differenceType : String
-    - reviewed : boolean
+  class SettlementFile <<record>>
+  class SettlementRecord <<record>>
+  class Reconciler {
+    + {static} reconcile(file, payments) : ReconciliationResult
   }
-
-  class ReconciliationService {
-    + run(file : SettlementFile) : ReconciliationReport
+  class ReconciliationReport <<record>>
+  class ReconciliationDifference <<record>> {
+    paymentReference : String
+    type : DifferenceType
+    description : String
   }
+  interface RecordPaymentOutcomeUseCase <<port/in>>
+  interface RunReconciliationUseCase <<port/in>>
+  interface RunNightlyReconciliationUseCase <<port/in>>
+  interface GetReconciliationReportUseCase <<port/in>>
+  interface SettlementFileSource <<port/out>>
+  interface SettlementEventPublisher <<port/out>>
+  interface PaymentOutcomeRepository <<port/out>>
+  interface ReconciliationReportRepository <<port/out>>
+  class ReconciliationService <<application>>
+  class PaymentOutcomeService <<application>>
+  class PaymentOutcomeListener <<adapter/in, @RabbitListener>>
+  class NightlyReconciliationJob <<adapter/in, 02:30>>
+  class CsvSettlementFileSource <<adapter/out>>
+  class RabbitSettlementEventPublisher <<adapter/out>>
 }
 
-class PaymentEvent <<from Payment Processing>>
-class Payment <<from Payment Processing>>
-class PaymentService <<from Payment Processing>>
-class User <<from Accounts>>
-class Biller <<from Biller Catalog>>
+IntegrationEvent <|-- PaymentIntegrationEvent
+IntegrationEvent <|.. SettlementMatchedEvent
+PaymentIntegrationEvent <|.. PaymentCompletedEvent
+PaymentIntegrationEvent <|.. PaymentFailedEvent
+PaymentIntegrationEvent <|.. PaymentRefundedEvent
+PaymentIntegrationEvent <|.. PaymentRejectedEvent
+PaymentIntegrationEvent <|.. PaymentUnknownEvent
 
-PaymentService ..> PaymentEventPublisher
-PaymentEventPublisher "1" o-- "0..*" PaymentObserver
-PaymentObserver <|.. NotificationService
-PaymentEventPublisher ..> PaymentEvent
-
+PaymentEventListener ..> HandlePaymentEventUseCase : queue notifications.payment-events
+NotificationService ..|> HandlePaymentEventUseCase
+NotificationService ..|> RetryFailedNotificationsUseCase
+NotificationRetryJob ..> RetryFailedNotificationsUseCase
+NotificationService ..> PaymentMessage
+NotificationService ..> NotificationTemplate
 NotificationService ..> Notification : creates
-NotificationService ..> NotificationTemplate : uses
-User "1" -- "0..*" Notification : receives (the payer)
+NotificationService ..> NotificationSender
+NotificationService ..> NotificationRepository
+NotificationService ..> NotifProcessed : ignore duplicate eventId
+MockSmsSender ..|> NotificationSender
+MockPushSender ..|> NotificationSender
+PaymentMessage ..> PaymentIntegrationEvent
 
+PaymentOutcomeListener ..> RecordPaymentOutcomeUseCase : queue reconciliation.payment-events
+PaymentOutcomeService ..|> RecordPaymentOutcomeUseCase
+PaymentOutcomeService ..> PaymentOutcomeRepository
+PaymentOutcome --> OutcomeStatus
+NightlyReconciliationJob ..> RunNightlyReconciliationUseCase
+ReconciliationService ..|> RunReconciliationUseCase
+ReconciliationService ..|> RunNightlyReconciliationUseCase
+ReconciliationService ..|> GetReconciliationReportUseCase
+ReconciliationService ..> SettlementFileSource
+ReconciliationService ..> Reconciler
+ReconciliationService ..> ReconciliationReportRepository
+ReconciliationService ..> SettlementEventPublisher : Unknown listed as paid
+CsvSettlementFileSource ..|> SettlementFileSource
+RabbitSettlementEventPublisher ..|> SettlementEventPublisher
+RabbitSettlementEventPublisher ..> SettlementMatchedEvent : routing key settlement.matched
 SettlementFile "1" *-- "0..*" SettlementRecord
-SettlementFile "0..*" -- "1" Biller
+Reconciler ..> SettlementFile
+Reconciler ..> PaymentOutcome
 ReconciliationReport "1" *-- "0..*" ReconciliationDifference
-ReconciliationService ..> SettlementFile
-ReconciliationService ..> ReconciliationReport
-ReconciliationService ..> Payment : compares with
-ReconciliationDifference "0..*" -- "0..1" Payment
+ReconciliationDifference --> DifferenceType
 
 note bottom of NotificationService
-  A failed SMS or push message is retried 3 times,
-  then marked UNDELIVERED.
-  A notification failure never stops a payment.
-  The message goes to the payer's phone (for an agent
-  payment, the agent: to confirm with the TA).
+  Hard case 5: the payment is already Completed when the
+  event arrives. A failed send is retried by NotificationRetryJob;
+  after 3 attempts the message is UNDELIVERED.
+  The phone number comes from wallet's GetAccountUseCase.
 end note
 
-note bottom of ReconciliationService
-  Flags differences for support to review.
-  The only automatic state change is
-  Unknown -> Completed when the file lists it as paid.
-  Any other difference (for example Failed in PayLink
-  but listed as paid) is only flagged, never changed.
-  Reconciliation never fails or refunds an Unknown payment.
+note bottom of Reconciler
+  Pure function: settlement file + PaymentOutcome copy
+  -> matched + differences. Reconciliation never reads
+  payment tables (ADR-0003). The only automatic change is
+  Unknown -> Completed, sent to Payment as settlement.matched.
+  Every other difference (e.g. Failed in PayLink but listed
+  as paid, hard case 7) is only flagged for support.
 end note
-
 @enduml

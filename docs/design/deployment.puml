@@ -1,0 +1,45 @@
+@startuml PayLink_Deployment
+title PayLink - Deployment view: docker compose on the team laptop (self-hosted runner)
+skinparam shadowing false
+skinparam defaultTextAlignment center
+
+actor "Developer" as dev
+cloud "GitHub" as gh {
+  [Repository (main protected)] as repo
+  [GitHub Actions\nci.yml: build-test -> docker -> deploy\nrollback.yml (manual)] as actions
+}
+
+node "Team laptop: Windows + Docker Desktop\nGitHub self-hosted runner (label paylink-local)" as laptop {
+  [Runner\nscripts/deploy-local.ps1\nscripts/health-check.ps1\nscripts/rollback.ps1] as runner
+
+  node "docker compose project 'paylink' (network paylink_default)" as compose {
+    node "app\nimage paylink-app:latest\n(previous kept as paylink-app:previous,\neach version as paylink-app:<sha>)\nport 8080" as app
+    database "db\nmcr.microsoft.com/mssql/server:2022\nport 14330 -> 1433\nvolume mssql-data" as db
+    node "db-init\n(one-shot: creates database + login)" as dbinit
+    queue "rabbitmq\nrabbitmq:4-management\nports 5672, 15672\nvolume rabbitmq-data" as mq
+    node "electroco\nport 8081" as eco
+    node "aquaco\nport 8082" as aqua
+    node "topupnet\nport 8083" as tun
+  }
+  folder "./settlement-files\n(mounted read-only into app)" as files
+}
+
+dev --> repo : push / pull request
+repo --> actions : on push
+actions --> runner : deploy job (push to main only)
+runner --> compose : docker compose build / up -d\nhealth check, rollback on failure
+
+dbinit --> db : sqlcmd
+app --> db : JDBC 1433
+app --> mq : AMQP 5672
+app --> eco : HTTP
+app --> aqua : HTTP
+app --> tun : HTTP
+tun --> app : callback /api/v1/callbacks/topupnet
+app --> files : read CSV
+
+note bottom of app
+  Health: /actuator/health (DB + RabbitMQ), /api/v1/status, /v3/api-docs
+  Swagger UI: http://localhost:8080/swagger-ui.html
+end note
+@enduml

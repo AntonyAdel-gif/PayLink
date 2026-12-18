@@ -1,117 +1,132 @@
 @startuml PayLink_Class_Fraud_Audit
-title PayLink - Class Diagram 4/5: Fraud Checks, Audit and Configuration
+title PayLink - Class Diagram 4/5: Fraud Checks (Chain of Responsibility) and Audit
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 hide empty members
 
-enum VerificationLevel {
-  BASIC
-  VERIFIED
+' ---------------- Fraud Checks (com.paylink.fraud, schema fraud) ----------------
+package "fraud" {
+  package "domain" {
+    abstract class FraudRule {
+      - next : FraudRule
+      + linkWith(nextRule : FraudRule) : FraudRule
+      + check(attempt : PaymentAttempt, limits : Limits) : FraudResult
+      # {abstract} evaluate(attempt, limits) : Optional<FraudResult>
+    }
+    class BlockedAccountRule
+    class AmountLimitRule
+    class DailyLimitRule
+    class VelocityRule
+
+    class FraudChain {
+      - first : FraudRule
+      + {static} standard() : FraudChain
+      + evaluate(attempt, limits) : FraudResult
+    }
+
+    class PaymentAttempt <<record>> {
+      userId : UUID
+      verified : boolean
+      blocked : boolean
+      amount : Money
+      paidToday : Money
+      paymentsInWindow : int
+      now : Instant
+    }
+
+    class Limits <<record>> {
+      basicDailyLimit : Money
+      verifiedDailyLimit : Money
+      minSinglePayment : Money
+      maxSinglePayment : Money
+      velocityMaxPayments : int
+      velocityWindow : Duration
+      velocityBlockDuration : Duration
+      + dailyLimitFor(verified : boolean) : Money
+    }
+
+    class FraudResult <<record>> {
+      passed : boolean
+      ruleCode : String
+      reason : String
+      blockUntil : Instant
+      + {static} pass()
+      + {static} reject(code, reason)
+      + {static} rejectAndBlock(code, reason, until)
+    }
+  }
+
+  interface CheckFraudUseCase <<port/in>>
+  interface ManageLimitsUseCase <<port/in>>
+  interface LimitsRepository <<port/out>>
+  interface LimitDefaults <<port/out>>
+  class FraudService <<application>>
 }
 
-enum ActorType {
-  USER
-  SYSTEM
+class "wallet.port.in.BlockAccountUseCase" as BlockPort <<other module>>
+
+' ---------------- Audit (com.paylink.audit, schema audit) ----------------
+package "audit" {
+  class AuditRecord <<record, immutable>> {
+    id : UUID
+    actorId : UUID
+    actorRole : String
+    action : String
+    entityType : String
+    entityId : String
+    amount : Money
+    reason : String
+    occurredAt : Instant
+  }
+  class AuditCriteria <<record>>
+  interface RecordAuditUseCase <<port/in>>
+  interface SearchAuditLogUseCase <<port/in>>
+  interface AuditLogRepository <<port/out>>
+  class AuditService <<application>>
 }
-
-' ---------------- Fraud Checks (Chain of Responsibility) ----------------
-package "Fraud Checks" {
-  abstract class FraudRule {
-    # next : FraudRule
-    + setNext(rule : FraudRule) : FraudRule
-    + check(ctx : PaymentContext) : FraudResult
-  }
-
-  class BlockedAccountRule
-  class AmountLimitRule
-  class DailyLimitRule
-  class VelocityRule
-
-  class FraudChain {
-    + evaluate(ctx : PaymentContext) : FraudResult
-  }
-
-  class PaymentContext <<value object>> {
-    - amount : Decimal
-    - requestedAt : DateTime
-  }
-
-  class FraudResult <<value object>> {
-    - passed : boolean
-    - reason : String
-  }
-}
-
-' ---------------- Audit and Configuration ----------------
-package "Audit and Configuration" {
-  class AuditLog <<immutable>> {
-    - id : UUID
-    - actorId : UUID <<empty for SYSTEM>>
-    - actorType : ActorType
-    - action : String
-    - entityType : String
-    - entityId : String
-    - oldValue : String
-    - newValue : String
-    - reason : String
-    - occurredAt : DateTime
-  }
-
-  class LimitConfig {
-    - verificationLevel : VerificationLevel
-    - dailyLimit : Decimal
-    - minPayment : Decimal
-    - maxPayment : Decimal
-  }
-}
-
-class User <<from Accounts>>
-class PaymentService <<from Payment Processing>>
 
 FraudRule <|-- BlockedAccountRule
 FraudRule <|-- AmountLimitRule
 FraudRule <|-- DailyLimitRule
 FraudRule <|-- VelocityRule
 FraudRule "1" o-- "0..1" FraudRule : next
+FraudChain "1" o-- "1" FraudRule : first
+FraudRule ..> PaymentAttempt
+FraudRule ..> Limits
+FraudRule ..> FraudResult
 
-FraudChain "1" o-- "1" FraudRule : first rule
-FraudChain ..> PaymentContext
-FraudChain ..> FraudResult
-PaymentContext "1" --> "1" User : payer (customer or agent)
+FraudService ..|> CheckFraudUseCase
+FraudService ..|> ManageLimitsUseCase
+FraudService ..> FraudChain
+FraudService ..> LimitsRepository
+FraudService ..> LimitDefaults : values from application.yml
+FraudService ..> BlockPort : when result.blockUntil is set
 
-AmountLimitRule ..> LimitConfig
-DailyLimitRule ..> LimitConfig
-LimitConfig "0..*" -- "1" VerificationLevel
-
-PaymentService ..> FraudChain
-User "0..1" -- "0..*" AuditLog : actor (none for SYSTEM)
+AuditService ..|> RecordAuditUseCase
+AuditService ..|> SearchAuditLogUseCase
+AuditService ..> AuditLogRepository
+AuditService ..> AuditRecord
+SearchAuditLogUseCase ..> AuditCriteria
 
 note right of FraudChain
-  Order of the chain:
+  Order (first failure stops the chain):
   1. BlockedAccountRule
   2. AmountLimitRule (min 5, max 10,000)
-  3. DailyLimitRule (5,000 Basic / 30,000 Verified)
-  4. VelocityRule (5 payments / 60 s,
-     then block for 10 minutes)
-  The first rule that fails stops the chain.
-  Daily limit counts the amount only (no fee) and
-  ignores Failed and Rejected payments.
-  Velocity counts every attempt, including Rejected
-  ones, but not a repeat with the same idempotency key.
+  3. DailyLimitRule (5,000 Basic / 30,000 Verified,
+     today's total + this amount)
+  4. VelocityRule (more than 5 payments in 60 s
+     -> reject and block for 10 minutes)
 end note
 
-note bottom of AuditLog
-  Every money movement and admin action
-  gets one record: who, when and why.
-  Automatic actions (retries, reconciliation,
-  automatic unblock) use actorType SYSTEM.
+note bottom of PaymentAttempt
+  Built by Payment (today's total, payments in
+  the window), so Fraud never calls Payment:
+  no dependency cycle.
 end note
 
-note bottom of LimitConfig
-  Limits are edited by an admin
-  without redeploying (US-20).
-  Open question: which limit applies to payments
-  made by an agent (an agent has no verification level).
+note bottom of AuditRecord
+  Written through RecordAuditUseCase in the SAME
+  transaction as every money movement and admin
+  action (ADR-0003 rule 5): who, when, why.
 end note
-
 @enduml

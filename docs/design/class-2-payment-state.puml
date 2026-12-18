@@ -1,5 +1,5 @@
 @startuml PayLink_Class_Payment_State
-title PayLink - Class Diagram 2/5: Payment Processing (State pattern)
+title PayLink - Class Diagram 2/5: Payment Processing (module com.paylink.payment, State pattern)
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 hide empty members
@@ -13,139 +13,198 @@ enum PaymentStatus {
   UNKNOWN
   REJECTED
   REFUNDED
+  + isFinal() : boolean
+  + countsTowardDailyLimit() : boolean
 }
 
-class Payment {
-  - reference : String <<unique>>
-  - idempotencyKey : String <<unique>>
-  - amount : Decimal
-  - fee : Decimal
-  - totalAmount : Decimal
-  - billerAccountRef : String
-  - status : PaymentStatus
-  - rejectionReason : String
-  - createdAt : DateTime
-  - updatedAt : DateTime
-  + holdFunds()
-  + reject(reason : String)
-  + sendToBiller()
-  + confirm()
-  + refuse(reason : String)
-  + timeout()
-  + refund()
+package "domain" {
+  class Payment {
+    - id : UUID
+    - order : PaymentOrder
+    - state : PaymentState
+    - statusReason : String
+    - holdId : UUID
+    - billerReference : String
+    - requeryAttempts : int
+    - nextRequeryAt : Instant
+    - history : List<StatusChange>
+    + {static} initiate(id, order, now) : Payment
+    + reject(reason, now)
+    + holdFunds(holdId, now)
+    + sendToBiller(now)
+    + confirm(billerReference, reason, now)
+    + refuse(reason, now)
+    + timeout(now, firstRequeryAt)
+    + refund(now)
+    + recordRequeryWithoutAnswer(next, now)
+  }
+
+  class PaymentOrder <<record>> {
+    reference : String
+    idempotencyKey : String
+    payerUserId : UUID
+    walletId : UUID
+    agentPayment : boolean
+    serviceId : UUID
+    billerCode : String
+    accountRef : String
+    fields : Map<String,String>
+    amount : Money
+    fee : Money
+    + total() : Money
+  }
+
+  class StatusChange <<record>> {
+    from : PaymentStatus
+    to : PaymentStatus
+    reason : String
+    occurredAt : Instant
+  }
+
+  package "state (State pattern)" {
+    interface PaymentState {
+      + status() : PaymentStatus
+      + holdFunds() : PaymentState
+      + reject() : PaymentState
+      + sendToBiller() : PaymentState
+      + confirm() : PaymentState
+      + refuse() : PaymentState
+      + timeout() : PaymentState
+      + refund() : PaymentState
+      + requery() : PaymentState
+      + {static} of(status : PaymentStatus) : PaymentState
+    }
+    class InitiatedState
+    class FundsHeldState
+    class SentToBillerState
+    class UnknownState
+    class FailedState
+    class CompletedState <<final>>
+    class RejectedState <<final>>
+    class RefundedState <<final>>
+  }
 }
 
-class PaymentEvent <<immutable>> {
-  - id : UUID
-  - fromStatus : PaymentStatus
-  - toStatus : PaymentStatus
-  - reason : String
-  - occurredAt : DateTime
+package "port/in" {
+  interface InquireBillUseCase
+  interface PayBillUseCase
+  interface HandleBillerCallbackUseCase
+  interface RequeryUnknownPaymentsUseCase
+  interface ConfirmFromSettlementUseCase
+  interface SearchPaymentUseCase
 }
 
-interface PaymentState {
-  + holdFunds(p : Payment)
-  + reject(p : Payment, reason : String)
-  + sendToBiller(p : Payment)
-  + confirm(p : Payment)
-  + refuse(p : Payment, reason : String)
-  + timeout(p : Payment)
-  + refund(p : Payment)
+package "port/out" {
+  interface PaymentRepository
+  interface BillerCallbackLog
+  interface PaymentEventPublisher {
+    + publish(event : PaymentIntegrationEvent)
+  }
+  package "biller" {
+    interface BillerGatewayProvider {
+      + forBiller(billerCode : String) : BillerGateway
+    }
+    interface BillerGateway {
+      + billerCode() : String
+      + inquire(r : BillInquiryRequest) : BillInfo
+      + pay(r : BillerPaymentRequest) : BillerResult
+      + queryStatus(paymentReference : String) : BillerResult
+    }
+    class BillerPaymentRequest <<record>>
+    class BillerResult <<record>>
+    enum BillerOutcome {
+      PAID
+      REFUSED
+      ACCEPTED
+      TIMEOUT
+    }
+  }
 }
 
-class InitiatedState
-class FundsHeldState
-class SentToBillerState
-class CompletedState <<final>>
-class FailedState
-class UnknownState
-class RejectedState <<final>>
-class RefundedState <<final>>
-
-class PaymentService {
-  + inquire(serviceId, billerAccountRef) : Quote
-  + pay(request, idempotencyKey) : Payment
-  + handleCallback(reference, result)
-  + search(reference) : Payment
+package "application" {
+  class PaymentService {
+    + inquire(command) : QuoteView
+    + pay(command, idempotencyKey) : PaymentResult
+  }
+  class PaymentInitiation {
+    + start(command, key, service) : Payment
+  }
+  class PaymentCompletionService {
+    + applyPaymentAnswer(reference, result) : Payment
+    + applyRequeryAnswer(reference, result)
+    + handle(callback) : CallbackResult
+    + confirm(event : SettlementMatchedEvent) : boolean
+  }
+  class RequeryService {
+    + requeryDuePayments() : int
+  }
 }
 
-class Quote <<value object>> {
-  - amount : Decimal
-  - fee : Decimal
-  - total : Decimal
-}
+class "wallet.port.in.*\n(HoldFunds, CaptureHold,\nReleaseHold, PayCommission)" as WalletPorts <<other module>>
+class "fraud.port.in.CheckFraudUseCase" as FraudPort <<other module>>
+class "fees.port.in.CalculateFeeUseCase\nCalculateCommissionUseCase" as FeePorts <<other module>>
+class "catalog.port.in.GetServiceDetailsUseCase" as CatalogPort <<other module>>
+class "audit.port.in.RecordAuditUseCase" as AuditPort <<other module>>
 
-class RetryCommand {
-  - attemptNumber : int
-  - delayMinutes : int
-  + execute()
-}
-
-class Customer <<from Accounts>>
-class Agent <<from Accounts>>
-class Hold <<from Accounts>>
-class Wallet <<from Accounts>>
-class WalletService <<from Accounts>>
-class Service <<from Biller Catalog>>
-class BillerAdapterFactory <<from Biller Integration>>
-class FeeCalculator <<from Fees>>
-class FraudChain <<from Fraud Checks>>
-class PaymentEventPublisher <<from Notifications>>
-
-Wallet "1" -- "0..*" Payment : paid from
-Customer "0..1" -- "0..*" Payment : initiates (own wallet)
-Agent "0..1" -- "0..*" Payment : initiates (agent wallet)
-Service "1" -- "0..*" Payment
-Hold "0..1" -- "1" Payment
-
-Payment "1" *-- "1..*" PaymentEvent : history
-Payment "1" --> "1" PaymentState : current state
-
+Payment *-- "1" PaymentOrder
+Payment *-- "1..*" StatusChange : history
+Payment --> "1" PaymentState : current state
+PaymentState ..> PaymentStatus
 PaymentState <|.. InitiatedState
 PaymentState <|.. FundsHeldState
 PaymentState <|.. SentToBillerState
-PaymentState <|.. CompletedState
-PaymentState <|.. FailedState
 PaymentState <|.. UnknownState
+PaymentState <|.. FailedState
+PaymentState <|.. CompletedState
 PaymentState <|.. RejectedState
 PaymentState <|.. RefundedState
+BillerResult --> BillerOutcome
+BillerGatewayProvider ..> BillerGateway
+BillerGateway ..> BillerPaymentRequest
+BillerGateway ..> BillerResult
 
-RetryCommand "0..*" --> "1" Payment : re-queries
+PaymentService ..|> InquireBillUseCase
+PaymentService ..|> PayBillUseCase
+PaymentService ..|> SearchPaymentUseCase
+PaymentCompletionService ..|> HandleBillerCallbackUseCase
+PaymentCompletionService ..|> ConfirmFromSettlementUseCase
+RequeryService ..|> RequeryUnknownPaymentsUseCase
 
-PaymentService ..> Payment : orchestrates
-PaymentService ..> Quote : returns
-PaymentService ..> RetryCommand : schedules
-PaymentService ..> FraudChain
-PaymentService ..> FeeCalculator
-PaymentService ..> WalletService
-PaymentService ..> BillerAdapterFactory
-PaymentService ..> PaymentEventPublisher
+PaymentService ..> PaymentInitiation : TX-1
+PaymentService ..> BillerGatewayProvider : call biller (no transaction open)
+PaymentService ..> PaymentCompletionService : TX-2
+PaymentService ..> CatalogPort
+PaymentInitiation ..> FraudPort
+PaymentInitiation ..> FeePorts
+PaymentInitiation ..> WalletPorts : hold
+PaymentInitiation ..> PaymentRepository
+PaymentCompletionService ..> WalletPorts : capture / release / commission
+PaymentCompletionService ..> AuditPort
+PaymentCompletionService ..> PaymentRepository
+PaymentCompletionService ..> PaymentEventPublisher
+PaymentCompletionService ..> BillerCallbackLog : duplicate callbacks (hard case 6)
+RequeryService ..> BillerGatewayProvider
 
 note right of Payment
-  Allowed transitions only:
+  Allowed transitions only (brief 2.5):
   Initiated -> FundsHeld | Rejected
   FundsHeld -> SentToBiller
   SentToBiller -> Completed | Failed | Unknown
-  Unknown -> Completed | Failed
+  Unknown -> Completed | Failed  (and stays Unknown on re-query)
   Failed -> Refunded
   Completed, Rejected, Refunded are final.
-  Unknown is never refunded directly.
-  Unknown -> Failed only when the biller itself
-  refuses (re-query or callback).
-  Reconciliation only moves Unknown -> Completed.
-end note
-
-note bottom of Payment
-  Exactly one initiator: a Customer (pays from the
-  customer's wallet) or an Agent (pays from the agent's
-  wallet; the customer needs no account, US-17).
-  The wallet that pays is the payment's wallet.
+  A refused move throws PAYMENT_ILLEGAL_TRANSITION
+  and changes nothing.
 end note
 
 note bottom of PaymentState
-  The status enum is what is saved in the database.
-  The state classes hold the behaviour and
-  refuse any transition not listed above.
+  States are stateless singletons. Payment asks its current
+  state for the next one; the status enum is what is saved.
 end note
 
+note bottom of PaymentEventPublisher
+  Implemented by OutboxPaymentEventPublisher (adapter/out/events):
+  writes payment.outbox_events in the same transaction;
+  OutboxRelay sends them to RabbitMQ.
+end note
 @enduml

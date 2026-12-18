@@ -1,297 +1,320 @@
 @startuml PayLink_ER_Diagram
-title PayLink - ER Diagram
-hide circle
+title PayLink - ER Diagram (Phase 2, from Flyway migrations V2-V11): one SQL Server schema per module (ADR-0003)
 skinparam shadowing false
+skinparam linetype ortho
+hide circle
+hide empty members
 
-entity users {
-  * id : UUID <<PK>>
-  --
-  * name : VARCHAR
-  * phone_number : VARCHAR <<UNIQUE>>
-  * role : VARCHAR
-  * created_at : TIMESTAMP
+' Legend:
+'   solid line  = FOREIGN KEY inside one schema (enforced by SQL Server)
+'   dashed line = reference by ID/reference between modules: indexed column, NO foreign key (ADR-0003 rule 2)
+
+package "wallet (Accounts and Wallet)" {
+  entity "wallet.users" as users {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    name : NVARCHAR
+    phone_number : VARCHAR <<unique>>
+    role : VARCHAR (CUSTOMER, AGENT, ADMIN, SUPPORT)
+    verification_level : VARCHAR
+    blocked : BIT
+    blocked_until : DATETIMEOFFSET
+    created_at : DATETIMEOFFSET
+  }
+  entity "wallet.wallets" as wallets {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    owner_user_id : UNIQUEIDENTIFIER <<FK>> (NULL for SYSTEM)
+    owner_type : VARCHAR (CUSTOMER, AGENT, SYSTEM)
+    currency : VARCHAR
+  }
+  entity "wallet.holds" as holds {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    wallet_id : UNIQUEIDENTIFIER <<FK>>
+    payment_reference : VARCHAR <<unique>>
+    amount : DECIMAL(19,2)
+    status : VARCHAR (ACTIVE, CAPTURED, RELEASED)
+    created_at, closed_at : DATETIMEOFFSET
+  }
+  entity "wallet.ledger_entries" as ledger {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    wallet_id : UNIQUEIDENTIFIER <<FK>>
+    type : VARCHAR (TOPUP, HOLD, HOLD_RELEASE, FEE_INCOME,
+                    COMMISSION, COMMISSION_PAID, REFUND)
+    amount : DECIMAL(19,2) (signed)
+    hold_id : UNIQUEIDENTIFIER <<FK>>
+    payment_reference : VARCHAR
+    source : VARCHAR
+    reason : NVARCHAR
+    created_by : UNIQUEIDENTIFIER
+    created_at : DATETIMEOFFSET
+  }
+  entity "wallet.refund_requests" as refunds {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    customer_id : UNIQUEIDENTIFIER <<FK>>
+    wallet_id : UNIQUEIDENTIFIER <<FK>>
+    payment_reference : VARCHAR
+    amount : DECIMAL(19,2)
+    reason : NVARCHAR
+    status : VARCHAR (PENDING, APPROVED, REJECTED)
+    requested_at, decided_at : DATETIMEOFFSET
+    decided_by : UNIQUEIDENTIFIER
+    decision_reason : NVARCHAR
+  }
 }
 
-entity customer_profiles {
-  * user_id : UUID <<PK>> <<FK>>
-  --
-  * verification_level : VARCHAR
-  * status : VARCHAR
-  blocked_until : TIMESTAMP
+package "catalog (Biller Catalog)" {
+  entity "catalog.billers" as billers {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    code : VARCHAR <<unique>> (ELECTROCO, AQUACO, TOPUPNET)
+    name : NVARCHAR
+    category : VARCHAR
+    protocol : VARCHAR
+    active : BIT
+  }
+  entity "catalog.services" as services {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    biller_id : UNIQUEIDENTIFIER <<FK>>
+    name : NVARCHAR
+    min_amount, max_amount : DECIMAL(19,2)
+    active : BIT
+  }
+  entity "catalog.required_fields" as fields {
+    * service_id : UNIQUEIDENTIFIER <<FK>>
+    * field_order : INT
+    --
+    name : VARCHAR
+    label : NVARCHAR
+    data_type : VARCHAR
+    is_required : BIT
+  }
 }
 
-entity agent_profiles {
-  * user_id : UUID <<PK>> <<FK>>
-  --
-  * terminal_id : VARCHAR <<UNIQUE>>
+package "fees (Fees and Commissions)" {
+  entity "fees.fee_rules" as feerules {
+    * service_id : UNIQUEIDENTIFIER <<PK>>
+    --
+    fee_type : VARCHAR (FIXED, PERCENTAGE, TIERED)
+    fixed_amount : DECIMAL
+    percent_rate, minimum_fee : DECIMAL
+    tier_threshold, low_fee, high_fee : DECIMAL
+  }
+  entity "fees.promotions" as promos {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    biller_id : UNIQUEIDENTIFIER
+    start_date, end_date : DATE
+  }
 }
 
-entity wallets {
-  * id : UUID <<PK>>
-  --
-  owner_user_id : UUID <<FK>>
-  * owner_type : VARCHAR
-  * currency : CHAR
+package "fraud (Fraud Checks)" {
+  entity "fraud.limits" as limits {
+    * id : INT <<PK>> (single row)
+    --
+    basic_daily_limit, verified_daily_limit : DECIMAL
+    min_single_payment, max_single_payment : DECIMAL
+    velocity_max_payments : INT
+    velocity_window_seconds : BIGINT
+    velocity_block_seconds : BIGINT
+  }
 }
 
-entity ledger_entries {
-  * id : UUID <<PK>>
-  --
-  * wallet_id : UUID <<FK>>
-  payment_id : UUID <<FK>>
-  hold_id : UUID <<FK>>
-  * type : VARCHAR
-  * amount : DECIMAL
-  source : VARCHAR
-  payment_reference : VARCHAR
-  * created_by : UUID
-  * reason : VARCHAR
-  * created_at : TIMESTAMP
+package "payment (Payment Processing)" {
+  entity "payment.payments" as payments {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    reference : VARCHAR <<unique>>
+    idempotency_key : VARCHAR (unique per payer)
+    payer_user_id : UNIQUEIDENTIFIER
+    wallet_id : UNIQUEIDENTIFIER
+    agent_payment : BIT
+    service_id : UNIQUEIDENTIFIER
+    biller_code : VARCHAR
+    account_ref : NVARCHAR
+    amount, fee, total : DECIMAL(19,2)
+    status : VARCHAR (8 states)
+    status_reason : NVARCHAR
+    hold_id : UNIQUEIDENTIFIER
+    biller_reference : VARCHAR
+    requery_attempts : INT
+    unknown_since, next_requery_at : DATETIMEOFFSET
+    created_at, updated_at : DATETIMEOFFSET
+  }
+  entity "payment.payment_fields" as pfields {
+    * payment_id : UNIQUEIDENTIFIER <<FK>>
+    --
+    field_name : NVARCHAR
+    field_value : NVARCHAR
+  }
+  entity "payment.payment_status_history" as phist {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    payment_id : UNIQUEIDENTIFIER
+    seq : INT
+    from_status, to_status : VARCHAR
+    reason : NVARCHAR
+    occurred_at : DATETIMEOFFSET
+  }
+  entity "payment.biller_callbacks" as callbacks {
+    * biller_code : VARCHAR
+    * callback_id : VARCHAR
+    --
+    payment_reference : VARCHAR
+    received_at : DATETIMEOFFSET
+  }
+  entity "payment.outbox_events" as outbox {
+    * id : UNIQUEIDENTIFIER <<PK>> (= event id)
+    --
+    event_type : VARCHAR
+    routing_key : VARCHAR
+    payload : NVARCHAR (JSON)
+    created_at, sent_at : DATETIMEOFFSET
+    attempts : INT
+    last_error : NVARCHAR
+  }
 }
 
-entity holds {
-  * id : UUID <<PK>>
-  --
-  * wallet_id : UUID <<FK>>
-  * payment_id : UUID <<FK>>
-  * amount : DECIMAL
-  * status : VARCHAR
-  * created_at : TIMESTAMP
+package "notify (Notifications)" {
+  entity "notify.notification_templates" as templates {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    code : VARCHAR
+    channel : VARCHAR (SMS, PUSH)
+    text : NVARCHAR
+  }
+  entity "notify.notifications" as notifs {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    user_id : UNIQUEIDENTIFIER
+    payment_reference : VARCHAR
+    template_id : UNIQUEIDENTIFIER <<FK>>
+    channel : VARCHAR
+    recipient : NVARCHAR
+    body : NVARCHAR
+    status : VARCHAR (PENDING, SENT, UNDELIVERED)
+    attempts : INT
+    created_at, last_attempt_at : DATETIMEOFFSET
+    last_error : NVARCHAR
+  }
+  entity "notify.processed_events" as nproc {
+    * event_id : UNIQUEIDENTIFIER <<PK>>
+    --
+    processed_at : DATETIMEOFFSET
+  }
 }
 
-entity refund_requests {
-  * id : UUID <<PK>>
-  --
-  * payment_id : UUID <<FK>>
-  * customer_id : UUID <<FK>>
-  decided_by : UUID <<FK>>
-  * amount : DECIMAL
-  * status : VARCHAR
-  * requested_at : TIMESTAMP
-  decided_at : TIMESTAMP
+package "recon (Reconciliation)" {
+  entity "recon.payment_outcomes" as outcomes {
+    * payment_reference : VARCHAR <<PK>>
+    --
+    biller_code : VARCHAR
+    amount : DECIMAL(19,2)
+    currency : VARCHAR
+    status : VARCHAR (UNKNOWN, FAILED, REFUNDED, COMPLETED)
+    payment_date : DATE
+    updated_at : DATETIMEOFFSET
+  }
+  entity "recon.processed_events" as rproc {
+    * event_id : UNIQUEIDENTIFIER <<PK>>
+    --
+    processed_at : DATETIMEOFFSET
+  }
+  entity "recon.settlement_files" as sfiles {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    biller_code : VARCHAR
+    file_date : DATE
+    file_name : NVARCHAR
+    record_count : INT
+    received_at : DATETIMEOFFSET
+  }
+  entity "recon.settlement_records" as srecords {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    settlement_file_id : UNIQUEIDENTIFIER <<FK>>
+    line_number : INT
+    payment_reference : VARCHAR
+    biller_reference : VARCHAR
+    account : VARCHAR
+    amount : DECIMAL(19,2)
+  }
+  entity "recon.reconciliation_reports" as reports {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    settlement_file_id : UNIQUEIDENTIFIER <<FK>>
+    biller_code : VARCHAR
+    settlement_date : DATE
+    run_at : DATETIMEOFFSET
+    total_matched, total_differences : INT
+  }
+  entity "recon.reconciliation_differences" as diffs {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    report_id : UNIQUEIDENTIFIER <<FK>>
+    position_no : INT
+    payment_reference : VARCHAR
+    difference_type : VARCHAR
+    description : NVARCHAR
+    reviewed : BIT
+  }
 }
 
-entity billers {
-  * id : UUID <<PK>>
-  --
-  * name : VARCHAR <<UNIQUE>>
-  * protocol : VARCHAR
-  * active : BOOLEAN
+package "audit (Audit)" {
+  entity "audit.audit_logs" as audit {
+    * id : UNIQUEIDENTIFIER <<PK>>
+    --
+    actor_id : UNIQUEIDENTIFIER
+    actor_role : VARCHAR
+    action : VARCHAR
+    entity_type : VARCHAR
+    entity_id : VARCHAR
+    amount : DECIMAL(19,2)
+    currency : VARCHAR
+    reason : NVARCHAR
+    occurred_at : DATETIMEOFFSET
+  }
 }
 
-entity services {
-  * id : UUID <<PK>>
-  --
-  * biller_id : UUID <<FK>>
-  * name : VARCHAR
-  * min_amount : DECIMAL
-  * max_amount : DECIMAL
-  * active : BOOLEAN
-}
+' ---------- foreign keys inside a schema (solid) ----------
+users ||--o| wallets
+wallets ||--o{ holds
+wallets ||--o{ ledger
+holds |o--o{ ledger
+users ||--o{ refunds
+wallets ||--o{ refunds
+billers ||--|{ services
+services ||--o{ fields
+payments ||--o{ pfields
+templates |o--o{ notifs
+sfiles ||--o{ srecords
+sfiles ||--o| reports
+reports ||--o{ diffs
 
-entity required_fields {
-  * id : UUID <<PK>>
-  --
-  * service_id : UUID <<FK>>
-  * name : VARCHAR
-  * label : VARCHAR
-  * data_type : VARCHAR
-}
+' ---------- references between modules (dashed, no foreign key) ----------
+payments }o..|| users : payer_user_id
+payments }o..|| wallets : wallet_id
+payments |o..o| holds : hold_id / payment_reference
+payments }o..|| services : service_id
+payments ||..|{ phist : payment_id (same module, kept without FK)
+payments ||..o{ callbacks : payment_reference
+feerules |o..|| services : service_id
+promos }o..|| billers : biller_id
+notifs }o..|| users : user_id
+outcomes |o..|| payments : copy built from events
+diffs }o..o| outcomes : payment_reference
+audit }o..o| users : actor_id
 
-entity fee_rules {
-  * id : UUID <<PK>>
-  --
-  * service_id : UUID <<FK>>
-  * strategy_type : VARCHAR
-  fixed_amount : DECIMAL
-  percent : DECIMAL
-  minimum_fee : DECIMAL
-  threshold : DECIMAL
-  low_fee : DECIMAL
-  high_fee : DECIMAL
-}
-
-entity promotions {
-  * id : UUID <<PK>>
-  --
-  * biller_id : UUID <<FK>>
-  * start_date : DATE
-  * end_date : DATE
-}
-
-entity limit_configs {
-  * id : UUID <<PK>>
-  --
-  * verification_level : VARCHAR <<UNIQUE>>
-  * daily_limit : DECIMAL
-  * min_payment : DECIMAL
-  * max_payment : DECIMAL
-}
-
-entity system_settings {
-  * setting_key : VARCHAR <<PK>>
-  --
-  * setting_value : VARCHAR
-  * updated_by : UUID
-  * updated_at : TIMESTAMP
-}
-
-entity payments {
-  * id : UUID <<PK>>
-  --
-  * reference : VARCHAR <<UNIQUE>>
-  * idempotency_key : VARCHAR <<UNIQUE>>
-  * wallet_id : UUID <<FK>>
-  customer_id : UUID <<FK>>
-  agent_id : UUID <<FK>>
-  * service_id : UUID <<FK>>
-  * biller_account_ref : VARCHAR
-  * amount : DECIMAL
-  * fee : DECIMAL
-  * total_amount : DECIMAL
-  * status : VARCHAR
-  rejection_reason : VARCHAR
-  biller_reference : VARCHAR
-  * created_at : TIMESTAMP
-  * updated_at : TIMESTAMP
-}
-
-entity payment_events {
-  * id : UUID <<PK>>
-  --
-  * payment_id : UUID <<FK>>
-  from_status : VARCHAR
-  * to_status : VARCHAR
-  reason : VARCHAR
-  * occurred_at : TIMESTAMP
-}
-
-entity payment_retries {
-  * id : UUID <<PK>>
-  --
-  * payment_id : UUID <<FK>>
-  * attempt_number : INT
-  * delay_minutes : INT
-  * scheduled_at : TIMESTAMP
-  executed_at : TIMESTAMP
-  * status : VARCHAR
-}
-
-entity biller_callbacks {
-  * id : UUID <<PK>>
-  --
-  * payment_id : UUID <<FK>>
-  * result : VARCHAR
-  * ignored : BOOLEAN
-  * received_at : TIMESTAMP
-}
-
-entity notification_templates {
-  * id : UUID <<PK>>
-  --
-  * code : VARCHAR
-  * channel : VARCHAR
-  * text : VARCHAR
-}
-
-entity notifications {
-  * id : UUID <<PK>>
-  --
-  * user_id : UUID <<FK>>
-  payment_id : UUID <<FK>>
-  template_id : UUID <<FK>>
-  * channel : VARCHAR
-  * recipient : VARCHAR
-  * body : VARCHAR
-  * status : VARCHAR
-  * attempts : INT
-  last_attempt_at : TIMESTAMP
-}
-
-entity settlement_files {
-  * id : UUID <<PK>>
-  --
-  * biller_id : UUID <<FK>>
-  * file_date : DATE
-  * received_at : TIMESTAMP
-}
-
-entity settlement_records {
-  * id : UUID <<PK>>
-  --
-  * settlement_file_id : UUID <<FK>>
-  * biller_reference : VARCHAR
-  * payment_reference : VARCHAR
-  * amount : DECIMAL
-}
-
-entity reconciliation_reports {
-  * id : UUID <<PK>>
-  --
-  * settlement_file_id : UUID <<FK>>
-  * run_date : DATE
-  * total_matched : INT
-  * total_differences : INT
-}
-
-entity reconciliation_differences {
-  * id : UUID <<PK>>
-  --
-  * report_id : UUID <<FK>>
-  payment_id : UUID <<FK>>
-  * payment_reference : VARCHAR
-  * difference_type : VARCHAR
-  * reviewed : BOOLEAN
-}
-
-entity audit_logs {
-  * id : UUID <<PK>>
-  --
-  actor_id : UUID <<FK>>
-  * actor_type : VARCHAR
-  * action : VARCHAR
-  * entity_type : VARCHAR
-  * entity_id : VARCHAR
-  old_value : TEXT
-  new_value : TEXT
-  * reason : VARCHAR
-  * occurred_at : TIMESTAMP
-}
-
-users ||--o| customer_profiles
-users ||--o| agent_profiles
-users |o--o| wallets : owns
-wallets ||--o{ ledger_entries : has
-wallets ||--o{ holds : has
-holds |o--o{ ledger_entries : records
-payments ||--o| holds : reserves
-payments |o--o{ ledger_entries : causes
-
-wallets ||--o{ payments : paid_from
-users |o--o{ payments : initiates
-services ||--o{ payments : for
-payments ||--|{ payment_events : history
-payments ||--o{ payment_retries : requeried
-payments ||--o{ biller_callbacks : receives
-
-payments ||--o| refund_requests : may_have
-users ||--o{ refund_requests : requests
-
-billers ||--|{ services : offers
-services ||--o{ required_fields : needs
-services ||--|| fee_rules : priced_by
-billers ||--o{ promotions : has
-
-users ||--o{ notifications : receives
-payments |o--o{ notifications : about
-notification_templates |o--o{ notifications : uses
-
-billers ||--o{ settlement_files : sends
-settlement_files ||--o{ settlement_records : lists
-settlement_files ||--o| reconciliation_reports : produces
-reconciliation_reports ||--o{ reconciliation_differences : contains
-payments |o--o{ reconciliation_differences : flagged_in
-
-users |o--o{ audit_logs : acts
-
+note bottom of outbox
+  Written in the same transaction as the payment change;
+  OutboxRelay sends unsent rows to RabbitMQ (ADR-0002).
+end note
+note bottom of outcomes
+  Reconciliation never reads payment.payments:
+  it keeps its own copy, fed by payment events.
+end note
 @enduml

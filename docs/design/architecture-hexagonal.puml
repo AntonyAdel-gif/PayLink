@@ -1,0 +1,122 @@
+@startuml PayLink_Architecture_Hexagonal
+title PayLink - Architecture: hexagonal modular monolith + RabbitMQ events (ADR-0001, ADR-0002, ADR-0003)
+skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam defaultTextAlignment center
+skinparam packageStyle rectangle
+left to right direction
+
+actor "Customer / Agent\n(mobile app, Swagger UI)" as user
+actor "Admin / Support" as staff
+
+' ===================== The deployable unit =====================
+node "PayLink application (one Spring Boot container: paylink-app)" as app {
+
+  package "Inbound adapters (adapter/in)" as inbound {
+    [REST controllers\n/api/v1/**] as rest
+    [TopUpNetCallbackController\n/api/v1/callbacks/topupnet] as cb
+    [Schedulers\nUnknownPaymentRequeryJob\nNightlyReconciliationJob\nNotificationRetryJob\nOutboxRelay] as jobs
+    [RabbitMQ listeners\nPaymentEventListener\nPaymentOutcomeListener\nSettlementMatchedListener] as listeners
+  }
+
+  package "Core: domain + application, pure Java (ports = interfaces)" as core {
+    [Payment Processing\nState pattern\nPaymentService (TX-1)\nPaymentCompletionService (TX-2)] as payment
+    [Accounts and Wallet\nledger, holds, row lock] as wallet
+    [Biller Catalog] as catalog
+    [Fees and Commissions\nStrategy pattern] as fees
+    [Fraud Checks\nChain of Responsibility] as fraud
+    [Audit] as audit
+    [Notifications\n3 attempts then UNDELIVERED] as notif
+    [Reconciliation\nReconciler + PaymentOutcome copy] as recon
+
+    interface "BillerGatewayProvider\nBillerGateway" as pBiller
+    interface "PaymentEventPublisher" as pEvents
+    interface "NotificationSender" as pSender
+    interface "SettlementEventPublisher\nSettlementFileSource" as pRecon
+    interface "*Repository ports" as pRepo
+  }
+
+  package "Outbound adapters (adapter/out)" as outbound {
+    [Biller Integration\nBillerAdapterFactory (Factory)\nElectroCoAdapter v1/v2, AquaCoAdapter,\nTopUpNetAdapter (Adapter)\ntimeout 10 s + bulkhead per biller] as billerint
+    [OutboxPaymentEventPublisher\n(writes payment.outbox_events\nin the same transaction)] as outboxpub
+    [MockSmsSender / MockPushSender] as senders
+    [JPA persistence adapters\n(one per module, own schema)] as jpa
+    [RabbitSettlementEventPublisher\nCsvSettlementFileSource] as reconout
+  }
+}
+
+' ===================== Infrastructure =====================
+database "SQL Server 2022\nschemas: wallet, catalog, fees, fraud,\npayment, notify, recon, audit" as db
+queue "RabbitMQ\nexchange paylink.events (topic)" as mq
+folder "settlement-files/\n<biller>-<date>.csv" as files
+
+node "Mock billers (separate containers)" as mocks {
+  [ElectroCo\nREST/JSON v1, signed v2] as eco
+  [AquaCo\nSOAP-style XML, 2-4 s] as aqua
+  [TopUpNet\nasync + callback] as tun
+}
+
+' ===================== Flows =====================
+user --> rest : HTTPS/JSON
+staff --> rest
+rest --> payment
+rest --> wallet
+rest --> catalog
+rest --> fees
+rest --> fraud
+rest --> audit
+rest --> recon
+
+' money path: synchronous, in-process, through port/in (ADR-0002)
+payment --> wallet : port/in\nhold / capture / release
+payment --> fees : port/in\nfee, commission
+payment --> fraud : port/in\ncheck
+payment --> catalog : port/in\nservice details
+payment --> audit : port/in\nsame transaction
+fraud --> wallet : block account
+
+' ports implemented by adapters (dependencies point inward)
+payment ..> pBiller
+billerint ..|> pBiller
+payment ..> pEvents
+outboxpub ..|> pEvents
+notif ..> pSender
+senders ..|> pSender
+recon ..> pRecon
+reconout ..|> pRecon
+payment ..> pRepo
+jpa ..|> pRepo
+jpa --> db : JDBC (one schema per module)
+outboxpub --> db
+
+' biller calls (outside any DB transaction)
+billerint --> eco : HTTP JSON
+billerint --> aqua : HTTP XML
+billerint --> tun : HTTP JSON
+tun --> cb : callback "success/failed"
+cb --> payment : HandleBillerCallbackUseCase
+
+' asynchronous events (ADR-0002)
+jobs --> mq : OutboxRelay publishes\npayment.completed / failed /\nrefunded / unknown / rejected\n(publisher confirms)
+mq --> listeners : queues:\nnotifications.payment-events\nreconciliation.payment-events\npayment.settlement-events
+listeners --> notif
+listeners --> recon
+listeners --> payment : settlement.matched\n(Unknown -> Completed)
+reconout --> mq : settlement.matched
+reconout --> files : read CSV
+
+note bottom of core
+  Dependency rule (ArchUnit, ArchitectureTest):
+  domain imports no Spring and no adapter; modules use another module
+  only through its port/in; nothing outside billerintegration knows a biller;
+  Payment never depends on Notifications or Reconciliation.
+end note
+
+note right of mq
+  At-least-once delivery.
+  Consumers keep processed_events
+  (event id) so a duplicate is ignored.
+  RabbitMQ down: payments still complete,
+  events wait in the outbox.
+end note
+@enduml

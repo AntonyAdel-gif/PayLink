@@ -1,83 +1,85 @@
 @startuml PayLink_Sequence_Refund_Failed_Payment
-title PayLink - Sequence Diagram: Refund a Failed Payment (example: AquaCo refuses)
+title PayLink - Sequence Diagram: Refund a Failed Payment (AquaCo refuses, hard case 3) - Phase 2
 skinparam shadowing false
 skinparam sequenceMessageAlign left
 autonumber
 
 actor "Customer" as C
-participant "AquaCo\n(mock biller)" as B
-participant "AquaCoAdapter" as A
 participant "PaymentService" as PS
-participant "Payment\n(state)" as P
-participant "WalletService" as WS
-participant "PaymentEventPublisher" as EP
-participant "NotificationService" as NS
-participant "SMS / Push\nProvider" as SMS
-database "Database\n(ledger, payment,\naudit log)" as DB
+participant "AquaCoAdapter\n(BillerGateway)" as A
+participant "AquaCo\n(mock biller)" as B
+participant "PaymentCompletionService\n(TX-2)" as COMP
+participant "Payment\n(domain, State)" as P
+participant "wallet\nReleaseHoldUseCase" as WAL
+participant "audit\nRecordAuditUseCase" as AUD
+participant "OutboxPaymentEventPublisher" as OUT
+database "SQL Server" as DB
+participant "OutboxRelay" as RELAY
+queue "RabbitMQ" as MQ
+participant "Notifications" as NS
+participant "MockSmsSender\n(NotificationSender)" as SMS
 
 note over P
-  Starting point: the payment is SentToBiller
-  and 352.50 EGP is held (hold is ACTIVE).
+  Starting point: TX-1 committed. The payment is SentToBiller
+  and 352.50 EGP is held (hold ACTIVE, ledger HOLD -352.50).
 end note
 
-== Path 1: the biller refuses (hard case 3) ==
-PS -> A : pay(payment)
-A -> B : send payment (XML)
-B --> A : refused (error code)
-A --> PS : BillerResult(REFUSED, errorCode, message)
-note right of A
-  The adapter translates the AquaCo error code
-  into one clear PayLink reason.
-end note
-
-PS -> P : refuse(reason)
-P -> DB : SentToBiller -> Failed\n+ PaymentEvent(reason)
+== Path 1: the biller refuses ==
+PS -> A : pay(BillerPaymentRequest)
+A -> B : PayBillRequest (SOAP-style XML)
+B --> A : Fault, ResultCode E305
+A -> A : AquaCoErrorCodes: E305 -> clear PayLink reason
+A --> PS : BillerResult(REFUSED, code, reason)
 
 == Path 2: an Unknown payment turns out to be refused ==
 note over PS, B
-  Same steps from here, but the trigger is different:
-  a re-query (after 1, 5 or 15 minutes) or a TopUpNet
-  callback says the biller refused it.
-  Unknown -> Failed, then continue below.
-  The nightly reconciliation cannot do this: it only
-  flags differences for support (and moves
-  Unknown -> Completed).
+  Same steps from TX-2 on, but the trigger is a re-query
+  (UnknownPaymentRequeryJob after 1, 5 or 15 minutes) or a TopUpNet
+  callback saying "failed": Unknown -> Failed.
+  The nightly reconciliation cannot do this: it only flags
+  differences and moves Unknown -> Completed.
 end note
 
-== Release the hold and refund ==
-PS -> WS : releaseHold(hold)
-WS -> DB : lock wallet
-WS -> DB : ledger: HOLD_RELEASE +352.50 (one new entry)\nHold status = RELEASED\n+ audit record (who, when, why)
-WS --> PS : hold released, available balance restored
+group TX-2: one SQL Server transaction
+  PS -> COMP : applyPaymentAnswer(reference, REFUSED)
+  COMP -> DB : lock payment row
+  COMP -> P : refuse(reason)
+  P --> COMP : SentToBiller -> Failed (+ StatusChange)
+  COMP -> WAL : releaseHold(holdId, reference)
+  WAL -> DB : lock wallet row\nINSERT ledger HOLD_RELEASE +352.50\nUPDATE hold -> RELEASED
+  WAL -> AUD : record(HOLD_RELEASE, who, when, why)
+  AUD -> DB : INSERT audit.audit_logs
+  COMP -> P : refund()
+  P --> COMP : Failed -> Refunded
+  note right of P
+    No fee income and no agent commission:
+    the payment did not complete. The money goes
+    back to the wallet that paid.
+  end note
+  COMP -> OUT : publish(PaymentFailedEvent)\npublish(PaymentRefundedEvent)
+  OUT -> DB : INSERT payment.outbox_events (2 rows)
+  COMP -> DB : UPDATE payment + status history
+end
+PS --> C : status Refunded, reason "..."
 
-PS -> P : refund()
-P -> DB : Failed -> Refunded\n+ PaymentEvent
-note right of P
-  No fee income and no agent commission
-  are credited, because the payment
-  did not complete (US-17). The hold goes back
-  to the wallet that paid (the agent's wallet
-  for an agent payment).
-end note
-
-== Notify the customer ==
-PS -> EP : publish(PaymentEvent: Failed / Refunded)
-EP -> NS : onPaymentEvent
-NS -> SMS : send SMS with the clear reason
+== Notify the customer (asynchronous) ==
+RELAY -> MQ : payment.failed, payment.refunded
+MQ -> NS : notifications.payment-events
+NS -> SMS : send(phone, "payment failed: <reason>; money returned")
 alt provider works
-  SMS --> C : SMS: payment failed, money returned
-else provider is down
+  SMS --> C : SMS
+else provider is down (hard case 5)
   SMS --> NS : error
-  NS -> NS : retry up to 3 times,\nthen mark UNDELIVERED
+  NS -> DB : attempts + 1 (PENDING)
   note right of NS
-    The refund is already done.
-    A notification problem never undoes it.
+    NotificationRetryJob retries every 30 s;
+    after 3 attempts -> UNDELIVERED.
+    The refund is already committed and is never undone.
   end note
 end
 
 == Guard: a direct refund of an Unknown payment is refused ==
-PS -> P : refund()   [payment is Unknown]
-P --> PS : IllegalTransition\n(only Failed can become Refunded)
-P -> DB : state stays Unknown, attempt logged
-
+COMP -> P : refund()   [payment is Unknown]
+P --> COMP : DomainException PAYMENT_ILLEGAL_TRANSITION\n(UnknownState does not allow refund)
+note right of P : Nothing changes: the state stays Unknown and the money stays held.
 @enduml
