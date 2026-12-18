@@ -208,21 +208,21 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Deploy, health check, automatic rollback on failure
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $version = "${{ github.sha }}".Substring(0, 7)
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy-local.ps1 -Version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Health check (again, as its own step for the run page)
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\health-check.ps1 -TimeoutSeconds 60
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Deployment summary
         if: always()
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           $version = "${{ github.sha }}".Substring(0, 7)
           $status = if ("${{ job.status }}" -eq "success") { "deployed and healthy" } else { "FAILED (rolled back to paylink-app:previous if it existed)" }
