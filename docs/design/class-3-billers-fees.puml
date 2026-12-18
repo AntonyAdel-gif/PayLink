@@ -1,151 +1,187 @@
 @startuml PayLink_Class_Billers_Fees
-title PayLink - Class Diagram 3/5: Biller Catalog, Biller Integration and Fees
+title PayLink - Class Diagram 3/5: Biller Catalog, Biller Integration (Adapter + Factory) and Fees (Strategy)
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 hide empty members
 
-enum BillerOutcome {
-  PAID
-  REFUSED
-  ACCEPTED
-  TIMEOUT
-}
-
-' ---------------- Biller Catalog ----------------
-package "Biller Catalog" {
+' ---------------- Biller Catalog (com.paylink.catalog, schema catalog) ----------------
+package "catalog" {
+  enum Category {
+    ELECTRICITY
+    WATER
+    MOBILE
+    INTERNET
+  }
   class Biller {
     - id : UUID
+    - code : String <<unique>>
     - name : String
+    - category : Category
     - protocol : String
     - active : boolean
-    + disable()
-    + enable()
+    + activate()
+    + deactivate()
   }
-
-  class Service {
+  class BillerService {
     - id : UUID
+    - billerId : UUID
     - name : String
-    - minAmount : Decimal
-    - maxAmount : Decimal
+    - minAmount : Money
+    - maxAmount : Money
+    - requiredFields : List<RequiredField>
     - active : boolean
   }
+  class RequiredField <<record>> {
+    name : String
+    label : String
+    dataType : String
+    required : boolean
+  }
+  interface ListBillersUseCase <<port/in>>
+  interface GetServiceDetailsUseCase <<port/in>>
+  interface ManageBillersUseCase <<port/in>>
+  class BillerCatalogService
+}
 
-  class RequiredField {
-    - name : String
-    - label : String
-    - dataType : String
+' ---------------- Payment's biller ports (owned by payment) ----------------
+package "payment.port.out.biller" {
+  interface BillerGatewayProvider {
+    + forBiller(billerCode : String) : BillerGateway
+  }
+  interface BillerGateway {
+    + billerCode() : String
+    + inquire(r : BillInquiryRequest) : BillInfo
+    + pay(r : BillerPaymentRequest) : BillerResult
+    + queryStatus(paymentReference : String) : BillerResult
   }
 }
 
-' ---------------- Biller Integration (Adapter + Factory) ----------------
-package "Biller Integration" {
-  interface BillerAdapter {
-    + inquire(accountRef : String) : BillInfo
-    + pay(payment : Payment) : BillerResult
-    + queryStatus(reference : String) : BillerResult
+' ---------------- Biller Integration (com.paylink.billerintegration, no tables) ----------------
+package "billerintegration" {
+  class BillerAdapterFactory <<Factory>> {
+    - byCode : Map<String, BillerGateway>
+    + forBiller(billerCode : String) : BillerGateway
   }
 
-  class ElectroCoAdapter
-  class AquaCoAdapter
-  class TopUpNetAdapter
-  class NetCoBatchAdapter <<optional>>
-
-  class BillerAdapterFactory {
-    + forBiller(biller : Biller) : BillerAdapter
+  package "resilience" {
+    class BillerConnection {
+      timeout (10 s)
+      bulkhead (20 calls)
+    }
   }
 
-  class BillInfo <<value object>> {
-    - amountDue : Decimal
-    - customerName : String
+  package "electroco" {
+    class ElectroCoAdapter <<Adapter>>
+    interface ElectroCoApi <<Strategy>>
+    class ElectroCoV1Api
+    class ElectroCoV2Api
+    class ElectroCoSigner {
+      HMAC-SHA256
+    }
   }
-
-  class BillerResult <<value object>> {
-    - outcome : BillerOutcome
-    - billerReference : String
-    - errorCode : String
-    - message : String
+  package "aquaco" {
+    class AquaCoAdapter <<Adapter>>
+    class AquaCoSoap
+    class AquaCoErrorCodes
+  }
+  package "topupnet" {
+    class TopUpNetAdapter <<Adapter>>
+    class TopUpNetCallbackController
   }
 }
 
-' ---------------- Fees and Commissions (Strategy) ----------------
-package "Fees and Commissions" {
-  interface FeeStrategy {
-    + calculate(amount : Decimal) : Decimal
+' ---------------- Fees and Commissions (com.paylink.fees, schema fees) ----------------
+package "fees" {
+  interface FeeStrategy <<sealed>> {
+    + feeFor(amount : Money) : Money
   }
-
-  class FixedFeeStrategy {
-    - fixedAmount : Decimal
+  class FixedFee <<record>> {
+    fee : Money
   }
-
-  class PercentageFeeStrategy {
-    - percent : Decimal
-    - minimumFee : Decimal
+  class PercentageFee <<record>> {
+    percent : BigDecimal
+    minimumFee : Money
   }
-
-  class TieredFeeStrategy {
-    - threshold : Decimal
-    - lowFee : Decimal
-    - highFee : Decimal
+  class TieredFee <<record>> {
+    threshold : Money
+    lowFee : Money
+    highFee : Money
   }
-
-  class Promotion {
-    - startDate : Date
-    - endDate : Date
-    + isActive(date : Date) : boolean
+  class FeeRule <<record>> {
+    serviceId : UUID
+    strategy : FeeStrategy
   }
-
-  class FeeRule {
-    - strategyType : String
-    - parameters : Map
+  class Promotion <<record>> {
+    billerId : UUID
+    startDate : LocalDate
+    endDate : LocalDate
+    + appliesTo(billerId, date) : boolean
   }
-
   class FeeCalculator {
-    + calculateFee(service : Service, amount : Decimal, date : Date) : Decimal
+    + calculate(strategy, amount, billerId, date, promotions) : Money
   }
-
-  class CommissionCalculator {
-    - commissionPercent : Decimal = 40%
-    + calculate(fee : Decimal) : Decimal
+  class CommissionPolicy <<record>> {
+    percentOfFee : BigDecimal = 40%
+    + commissionFor(fee : Money) : Money
   }
+  interface CalculateFeeUseCase <<port/in>>
+  interface CalculateCommissionUseCase <<port/in>>
+  interface ManageFeeRulesUseCase <<port/in>>
+  class FeeService
 }
 
-class Payment <<from Payment Processing>>
+Biller "1" *-- "1..*" BillerService
+BillerService "1" *-- "0..*" RequiredField
+Biller --> Category
+BillerCatalogService ..|> ListBillersUseCase
+BillerCatalogService ..|> GetServiceDetailsUseCase
+BillerCatalogService ..|> ManageBillersUseCase
 
-Biller "1" *-- "1..*" Service
-Service "1" *-- "0..*" RequiredField
+BillerAdapterFactory ..|> BillerGatewayProvider
+BillerAdapterFactory o-- "1..*" BillerGateway : all adapters (Spring beans)
+ElectroCoAdapter ..|> BillerGateway
+AquaCoAdapter ..|> BillerGateway
+TopUpNetAdapter ..|> BillerGateway
+ElectroCoAdapter --> ElectroCoApi : v1 or v2 (configuration)
+ElectroCoApi <|.. ElectroCoV1Api
+ElectroCoApi <|.. ElectroCoV2Api
+ElectroCoV2Api ..> ElectroCoSigner
+AquaCoAdapter ..> AquaCoSoap
+AquaCoAdapter ..> AquaCoErrorCodes
+ElectroCoAdapter ..> BillerConnection
+AquaCoAdapter ..> BillerConnection
+TopUpNetAdapter ..> BillerConnection
 
-BillerAdapter <|.. ElectroCoAdapter
-BillerAdapter <|.. AquaCoAdapter
-BillerAdapter <|.. TopUpNetAdapter
-BillerAdapter <|.. NetCoBatchAdapter
+FeeStrategy <|.. FixedFee
+FeeStrategy <|.. PercentageFee
+FeeStrategy <|.. TieredFee
+FeeRule --> FeeStrategy
+FeeCalculator ..> FeeStrategy
+FeeCalculator ..> Promotion
+FeeService ..|> CalculateFeeUseCase
+FeeService ..|> CalculateCommissionUseCase
+FeeService ..|> ManageFeeRulesUseCase
+FeeService ..> FeeCalculator
+FeeService ..> CommissionPolicy
 
-BillerAdapterFactory ..> BillerAdapter : creates
-BillerAdapterFactory ..> Biller : reads
-BillerAdapter ..> BillInfo
-BillerAdapter ..> BillerResult
-BillerAdapter ..> Payment
-
-FeeStrategy <|.. FixedFeeStrategy
-FeeStrategy <|.. PercentageFeeStrategy
-FeeStrategy <|.. TieredFeeStrategy
-
-FeeCalculator ..> FeeStrategy : selects by service
-FeeCalculator ..> FeeRule : reads config
-FeeCalculator ..> Promotion : checks
-Service "1" -- "1" FeeRule
-Promotion "0..*" -- "1" Biller : applies to
-CommissionCalculator ..> Payment
-
-note bottom of BillerAdapter
-  Each adapter hides one biller's protocol:
-  ElectroCo REST/JSON, AquaCo XML,
-  TopUpNet async with callback, NetCo daily CSV.
-  Adding a biller = a new adapter + configuration only.
+note bottom of BillerGateway
+  Owned by Payment. Payment never names an adapter:
+  ArchUnit rule BILLERS_ARE_HIDDEN.
+  New biller = one new adapter + configuration (hard case 8).
+  ElectroCo v2 = ElectroCoV2Api + ElectroCoSigner + a setting.
 end note
 
-note bottom of FeeRule
-  Fee values live in configuration
-  (database), not in code.
+note bottom of FeeCalculator
+  Electricity, water: FixedFee 2.50
+  Mobile top-up: PercentageFee 1.5 %, minimum 1
+  Internet: TieredFee 2 up to 200, 4 above
+  Promotion: fee 0 for one biller between two dates.
+  Values are stored per service (fees.fee_rules),
+  editable without redeploying (FR-24).
 end note
 
+note right of Promotion
+  billerId is an ID from catalog,
+  not a foreign key (ADR-0003).
+end note
 @enduml

@@ -1,139 +1,129 @@
 @startuml PayLink_Class_Overview
-title PayLink - Class Overview (connects detail diagrams 1/5 to 5/5)
+title PayLink - Class Overview (Phase 2, matches the code; detail in class-1 to class-5)
 skinparam shadowing false
 skinparam classAttributeIconSize 0
 skinparam packageStyle rectangle
 hide empty members
 
-' Only the key classes of each module are shown, without attributes.
-' Full members are in the detail diagrams.
+' Only the key types of each module. Ports (interfaces) are owned by the module that USES them.
+' Modules use another module only through its port/in (ArchUnit rule MODULES_TALK_ONLY_THROUGH_PORT_IN).
+' Cross-module links are IDs or references (ADR-0003), drawn as dashed dependencies, not associations.
 
-package "Accounts and Wallet\n[detail: class-1]" {
-  abstract class User
-  class Customer
-  class Agent
+package "wallet  [class-1]" {
+  class UserAccount
   class Wallet
-  class LedgerEntry
   class Hold
-  class WalletService
+  class LedgerEntry
   class RefundRequest
+  interface HoldFundsUseCase <<port/in>>
+  interface BlockAccountUseCase <<port/in>>
+  class WalletService
 }
 
-package "Biller Catalog\n[detail: class-3]" {
+package "catalog  [class-3]" {
   class Biller
-  class Service
+  class BillerService
+  interface GetServiceDetailsUseCase <<port/in>>
 }
 
-package "Payment Processing\n[detail: class-2]" {
-  class PaymentService
+package "payment  [class-2]" {
   class Payment
   interface PaymentState
-  class PaymentEvent
-  class RetryCommand
+  class PaymentService
+  class PaymentCompletionService
+  interface PaymentRepository <<port/out>>
+  interface BillerGatewayProvider <<port/out>>
+  interface BillerGateway <<port/out>>
+  interface PaymentEventPublisher <<port/out>>
 }
 
-package "Biller Integration\n[detail: class-3]" {
+package "billerintegration  [class-3]" {
   class BillerAdapterFactory
-  interface BillerAdapter
-  class "ElectroCo / AquaCo /\nTopUpNet / NetCo adapters" as Adapters
+  class ElectroCoAdapter
+  class AquaCoAdapter
+  class TopUpNetAdapter
 }
 
-package "Fees and Commissions\n[detail: class-3]" {
-  class FeeCalculator
+package "fees  [class-3]" {
   interface FeeStrategy
-  class CommissionCalculator
+  class FeeCalculator
+  interface CalculateFeeUseCase <<port/in>>
 }
 
-package "Fraud Checks\n[detail: class-4]" {
-  class FraudChain
+package "fraud  [class-4]" {
   abstract class FraudRule
-  class LimitConfig
+  class FraudChain
+  interface CheckFraudUseCase <<port/in>>
 }
 
-package "Notifications\n[detail: class-5]" {
-  class PaymentEventPublisher
-  interface PaymentObserver
+package "notifications  [class-5]" {
   class NotificationService
+  interface NotificationSender <<port/out>>
 }
 
-package "Reconciliation\n[detail: class-5]" {
-  class ReconciliationService
-  class SettlementFile
+package "reconciliation  [class-5]" {
+  class Reconciler
+  class PaymentOutcome
+  interface SettlementEventPublisher <<port/out>>
 }
 
-package "Audit\n[detail: class-4]" {
-  class AuditLog
+package "audit  [class-4]" {
+  class AuditRecord
+  interface RecordAuditUseCase <<port/in>>
 }
 
-' ---------- Inside Accounts and Wallet ----------
-User <|-- Customer
-User <|-- Agent
-Customer "1" -- "1" Wallet
-Agent "1" -- "1" Wallet
+package "common.events" {
+  class PaymentIntegrationEvent <<integration event>>
+  class SettlementMatchedEvent <<integration event>>
+}
+
+' ---------- inside modules ----------
+UserAccount "1" -- "0..1" Wallet
 Wallet "1" *-- "0..*" LedgerEntry
 Wallet "1" -- "0..*" Hold
-WalletService ..> Wallet
-
-' ---------- Payment Processing is the center ----------
-PaymentService ..> Payment : orchestrates
-Payment --> PaymentState
-Payment "1" *-- "1..*" PaymentEvent
-RetryCommand --> Payment
-PaymentService ..> RetryCommand
-
-Wallet "1" -- "0..*" Payment : paid from
-Customer "0..1" -- "0..*" Payment : initiates (own wallet)
-Agent "0..1" -- "0..*" Payment : initiates (agent wallet)
-Service "1" -- "0..*" Payment
-Hold "0..1" -- "1" Payment
-Payment "1" -- "0..1" RefundRequest
-
-' ---------- Links from Payment Processing to the other modules ----------
-PaymentService ..> FraudChain : 1. check
-PaymentService ..> FeeCalculator : 2. fee
-PaymentService ..> WalletService : 3. hold, capture, release
-PaymentService ..> BillerAdapterFactory : 4. call biller
-PaymentService ..> PaymentEventPublisher : 5. publish events
-
-' ---------- Biller side ----------
-Biller "1" *-- "1..*" Service
-BillerAdapterFactory ..> Biller : reads
-BillerAdapterFactory ..> BillerAdapter : creates
-BillerAdapter <|.. Adapters
-
-' ---------- Fees ----------
+WalletService ..|> HoldFundsUseCase
+WalletService ..|> BlockAccountUseCase
+Biller "1" *-- "1..*" BillerService
+Payment --> PaymentState : current state
+PaymentService ..> PaymentRepository
 FeeCalculator ..> FeeStrategy
-CommissionCalculator ..> Payment
+FraudChain o-- FraudRule : first rule
 
-' ---------- Fraud ----------
-FraudChain "1" o-- "1" FraudRule : first rule
-FraudRule ..> LimitConfig
+' ---------- money path: synchronous, through port/in ----------
+PaymentService ..> GetServiceDetailsUseCase : 1. service
+PaymentService ..> CheckFraudUseCase : 2. fraud
+PaymentService ..> CalculateFeeUseCase : 3. fee
+PaymentService ..> HoldFundsUseCase : 4. hold
+PaymentService ..> BillerGatewayProvider : 5. biller
+PaymentCompletionService ..> RecordAuditUseCase : audit (same transaction)
+PaymentCompletionService ..> PaymentEventPublisher : 6. event
+CheckFraudUseCase ..> BlockAccountUseCase : velocity block
 
-' ---------- Notifications (Observer, later event-driven) ----------
-PaymentEventPublisher "1" o-- "0..*" PaymentObserver
-PaymentObserver <|.. NotificationService
+' ---------- billers: Factory + Adapter implement Payment's ports ----------
+BillerAdapterFactory ..|> BillerGatewayProvider
+ElectroCoAdapter ..|> BillerGateway
+AquaCoAdapter ..|> BillerGateway
+TopUpNetAdapter ..|> BillerGateway
+BillerGatewayProvider ..> BillerGateway : forBiller(code)
 
-' ---------- Reconciliation ----------
-ReconciliationService ..> SettlementFile
-ReconciliationService ..> Payment : compares with
-SettlementFile "0..*" -- "1" Biller
+' ---------- events: asynchronous through RabbitMQ (ADR-0002) ----------
+PaymentEventPublisher ..> PaymentIntegrationEvent : outbox -> RabbitMQ
+NotificationService ..> PaymentIntegrationEvent : consumes
+NotificationService ..> NotificationSender
+PaymentOutcome ..> PaymentIntegrationEvent : built from
+Reconciler ..> PaymentOutcome : compares with settlement file
+SettlementEventPublisher ..> SettlementMatchedEvent
+PaymentCompletionService ..> SettlementMatchedEvent : consumes (Unknown -> Completed)
 
-' ---------- Audit ----------
-User "1" -- "0..*" AuditLog : actor
-
-note bottom of Adapters
-  Modifiability rule: adding a biller or changing
-  a biller API (ElectroCo v2) touches only the
-  Biller Integration package and configuration.
-  No arrow from any other module points to a
-  specific adapter.
+note right of BillerAdapterFactory
+  Modifiability: adding a biller or changing a biller API
+  (ElectroCo v2) touches only billerintegration + configuration.
+  Payment depends on its own ports, never on an adapter.
 end note
 
-note right of PaymentService
-  Payment Processing coordinates the others.
-  Notifications and Reconciliation connect only
-  through events and the payment data, so they
-  can later move to a message broker (Phase 2).
+note bottom of PaymentEventPublisher
+  Payment does NOT depend on Notifications or Reconciliation.
+  Events are written to payment.outbox_events in the same
+  transaction and sent to RabbitMQ by OutboxRelay.
 end note
-
 @enduml
