@@ -1,0 +1,49 @@
+# Rollback local deployment
+#
+# Manual rollback step for the local deployment (brief Phase 2, item 6).
+# Actions tab > "Rollback local deployment" > Run workflow.
+#
+# By default it restores paylink-app:previous, the image that was running before the last deployment.
+# To go back further, give a version: every deployment tags its image with the short Git SHA
+# (for example paylink-app:3b67d7e). The script and the manual steps are in docs/reports/local-deployment.md.
+
+name: Rollback local deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image to restore (paylink-app:previous, or paylink-app:<short SHA>)"
+        required: true
+        default: "paylink-app:previous"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-local
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    name: Roll back to ${{ inputs.image }}
+    runs-on: [self-hosted, paylink-local]
+    timeout-minutes: 15
+    environment:
+      name: local
+      url: http://localhost:8080/swagger-ui.html
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Roll back and run the health check
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rollback.ps1 -ToImage "${{ inputs.image }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Show the running stack
+        if: always()
+        shell: powershell
+        run: docker compose ps

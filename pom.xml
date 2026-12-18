@@ -175,6 +175,33 @@
                             <goal>report</goal>
                         </goals>
                     </execution>
+                    <!-- Coverage gate (brief Phase 2, item 2): at least 70% line coverage on domain logic,
+                         i.e. every module's domain package (com/paylink/<module>/domain/**).
+                         Below 70% the build, and so the CI pipeline, fails. -->
+                    <execution>
+                        <id>check-domain-coverage</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>check</goal>
+                        </goals>
+                        <configuration>
+                            <includes>
+                                <include>com/paylink/*/domain/**</include>
+                            </includes>
+                            <rules>
+                                <rule>
+                                    <element>BUNDLE</element>
+                                    <limits>
+                                        <limit>
+                                            <counter>LINE</counter>
+                                            <value>COVEREDRATIO</value>
+                                            <minimum>0.70</minimum>
+                                        </limit>
+                                    </limits>
+                                </rule>
+                            </rules>
+                        </configuration>
+                    </execution>
                 </executions>
             </plugin>
         </plugins>

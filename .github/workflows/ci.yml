@@ -4,11 +4,13 @@
 #
 #   1. build-test  : compile, lint (Checkstyle), run tests, report coverage (JaCoCo), package the jar;
 #                    then lint and test the mock billers (mock-billers/)
+#                    The build fails if line coverage on domain logic (com.paylink.*.domain) is below 70%.
 #   2. docker      : build the images and start the full stack with docker compose
 #                    (SQL Server + db-init + RabbitMQ + app + mock billers), then check every health endpoint
-#
-# Phase 2 extends this: coverage gate (70% on domain logic)
-# and deploying the stack locally from main (self-hosted runner).
+#   3. deploy      : only on a push to main: deploy the full stack on the team's self-hosted runner
+#                    (scripts/deploy-local.ps1), run the health check, and roll back automatically if it fails.
+#                    Manual rollback: the "Rollback local deployment" workflow (rollback.yml).
+#                    Runner setup and the rollback steps: docs/reports/local-deployment.md
 
 name: CI
 
@@ -21,9 +23,10 @@ on:
   workflow_dispatch:
 
 # Cancel an older run of the same branch/PR when a new commit is pushed.
+# Runs on main are never cancelled, so a deployment is never stopped half-way.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -72,12 +75,25 @@ jobs:
             echo "No coverage report found." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          # jacoco.csv columns: 8 = LINE_MISSED, 9 = LINE_COVERED
-          awk -F, 'NR > 1 { missed += $8; covered += $9 }
+          # jacoco.csv columns: 2 = PACKAGE, 8 = LINE_MISSED, 9 = LINE_COVERED
+          # "Domain logic" = every com.paylink.<module>.domain package; the build fails below 70% (pom.xml).
+          awk -F, 'NR > 1 {
+              missed += $8; covered += $9
+              if ($2 ~ /^com\.paylink\.[a-z]+\.domain/) { dmissed += $8; dcovered += $9 }
+            }
             END {
-              total = missed + covered
+              total = missed + covered; dtotal = dmissed + dcovered
               pct = total ? (100 * covered / total) : 0
-              printf "## Test coverage\n\n| Lines covered | Lines total | Line coverage |\n| --- | --- | --- |\n| %d | %d | %.1f%% |\n", covered, total, pct
+              dpct = dtotal ? (100 * dcovered / dtotal) : 0
+              printf "## Test coverage\n\n| Scope | Lines covered | Lines total | Line coverage | Gate |\n| --- | --- | --- | --- | --- |\n"
+              printf "| Domain logic (`*.domain`) | %d | %d | **%.1f%%** | >= 70%% %s |\n", dcovered, dtotal, dpct, (dpct >= 70 ? "passed" : "FAILED")
+              printf "| Whole application | %d | %d | %.1f%% | - |\n", covered, total, pct
+              printf "\nUnit tests only: the hard-case tests (*IT) run with Failsafe and are not counted.\n"
+            }' "$csv" >> "$GITHUB_STEP_SUMMARY"
+          awk -F, 'NR > 1 && $2 ~ /^com\.paylink\.[a-z]+\.domain/ { m[$2] += $8; c[$2] += $9 }
+            END {
+              printf "\n### Domain coverage by package\n\n| Package | Line coverage |\n| --- | --- |\n"
+              for (p in m) printf "| `%s` | %.1f%% |\n", p, 100 * c[p] / (m[p] + c[p])
             }' "$csv" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test reports
@@ -169,3 +185,55 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose down -v
+
+  deploy:
+    name: Deploy locally (self-hosted runner)
+    # Only after a push (or merge) to main, and only when build, tests, coverage and the smoke test passed.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-test, docker]
+    # The team laptop registered as a self-hosted runner with the label "paylink-local"
+    # (Windows + Docker Desktop). Setup: docs/reports/local-deployment.md
+    runs-on: [self-hosted, paylink-local]
+    timeout-minutes: 30
+    # One deployment at a time; a newer push waits instead of interrupting a deployment.
+    concurrency:
+      group: deploy-local
+      cancel-in-progress: false
+    environment:
+      name: local
+      url: http://localhost:8080/swagger-ui.html
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Deploy, health check, automatic rollback on failure
+        shell: powershell
+        run: |
+          $version = "${{ github.sha }}".Substring(0, 7)
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\deploy-local.ps1 -Version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Health check (again, as its own step for the run page)
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\health-check.ps1 -TimeoutSeconds 60
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Deployment summary
+        if: always()
+        shell: powershell
+        run: |
+          $version = "${{ github.sha }}".Substring(0, 7)
+          $status = if ("${{ job.status }}" -eq "success") { "deployed and healthy" } else { "FAILED (rolled back to paylink-app:previous if it existed)" }
+          @(
+            "## Local deployment",
+            "",
+            "| Item | Value |",
+            "| --- | --- |",
+            "| Version | ``$version`` |",
+            "| Result | $status |",
+            "| Swagger UI | http://localhost:8080/swagger-ui.html |",
+            "| Rollback | Actions > Rollback local deployment > Run workflow, or ``scripts\rollback.ps1`` |"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          docker compose ps
